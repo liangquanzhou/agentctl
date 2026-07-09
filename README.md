@@ -65,6 +65,7 @@ agentctl status
 | **OpenCode** | JSON | `~/.config/opencode/opencode.json` |
 | **OpenClaw** | JSON (nested) | `~/.openclaw/openclaw.json` |
 | **Trae CN** | JSON | `~/Library/Application Support/Trae CN/User/mcp.json` |
+| **SmartWork** | TOML | `~/.SmartWork/config.toml` |
 
 Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
 
@@ -81,6 +82,7 @@ Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
 | **OpenCode** | ✅ | ✅ | ❌ ¹ | ✅ | ❌ ⁵ | ✅ |
 | **OpenClaw** | ✅ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ✅ |
 | **Trae CN** | ✅ | ❌ ⁷ | ❌ ⁷ | ❌ ⁷ | ❌ ⁷ | ✅ |
+| **SmartWork** | ✅ | ✅ | ✅ | ❌ ¹⁰ | ❌ ¹⁰ | ✅ |
 
 > **Notes:**
 > 1. OpenCode uses a JS/TS plugin system for hooks, not declarative JSON — not yet supported by agentctl
@@ -92,6 +94,7 @@ Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
 > 7. Trae CN currently supports MCP and Skills only; rules, hooks, commands, and ignore support is not yet investigated
 > 8. Desktop/Cowork content features are managed through Claude's plugin system, not agentctl rules/hooks/commands/ignore targets
 > 9. Cowork 3P skills are deployed into Claude Desktop's local skills-plugin cache under `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/skills-plugin/<org>/<account>/skills`
+> 10. SmartWork commands and ignore support is not yet investigated
 >
 > "shared" means Antigravity shares Gemini CLI's config files (`~/.gemini/GEMINI.md`, `~/.gemini/settings.json`), so it inherits rules and hooks automatically.
 
@@ -109,6 +112,24 @@ Default config directory: `~/.config/agentctl/`
 ├── skills/           # Skill source files + sources.json (private registries)
 └── secrets/          # Encrypted secrets (age)
 ```
+
+### Per-Agent Skill Filtering
+
+`skills/config.json` controls which skills each agent receives:
+
+```json
+{
+  "agents": {
+    "claude": { "skills": ["*"] },
+    "claude-desktop": { "skills": ["cooper", "email"] },
+    "gemini": { "skills": [] }
+  }
+}
+```
+
+- `["*"]` — or omitting the agent entirely — distributes all skills
+- an explicit list distributes only those skills
+- `[]` distributes nothing (useful for decommissioned agents; previously synced copies are pruned on the next sync)
 
 ### Private Skill Registries
 
