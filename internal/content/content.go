@@ -91,7 +91,7 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 	rulesDir := filepath.Join(configDir, "rules")
 
 	var items []map[string]any
-	seenTargets := make(map[string]bool)
+	rulesSeenTargets := make(map[string]string)
 
 	// --- Rules ---
 	if opts.TypeFilter == "" || opts.TypeFilter == "rules" {
@@ -130,14 +130,17 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 				sep = tx.GetString(ruleCfg, "separator", "\n\n")
 			}
 
-			if seenTargets[targetPath] {
-				return nil, fmt.Errorf("duplicate target: %s", targetPath)
-			}
-			seenTargets[targetPath] = true
-
 			desired, err := composeRules(rulesDir, compose, sep)
 			if err != nil {
 				return nil, fmt.Errorf("rules compose for agent %q: %w", agent, err)
+			}
+
+			if seenDesired, ok := rulesSeenTargets[targetPath]; ok {
+				if seenDesired != desired {
+					return nil, fmt.Errorf("duplicate target with different desired content: %s", targetPath)
+				}
+			} else {
+				rulesSeenTargets[targetPath] = desired
 			}
 
 			current := readFileText(targetPath)
@@ -175,6 +178,7 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 
 	// --- Hooks ---
 	if opts.TypeFilter == "" || opts.TypeFilter == "hooks" {
+		hooksSeenTargets := make(map[string]bool)
 		hooksCfg, err := loadHooksConfig(configDir)
 		if err != nil {
 			return nil, err
@@ -199,10 +203,10 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 			}
 
 			contentTargetKey := targetPath + "#hooks"
-			if seenTargets[contentTargetKey] {
+			if hooksSeenTargets[contentTargetKey] {
 				return nil, fmt.Errorf("duplicate hooks target: %s", targetPath)
 			}
-			seenTargets[contentTargetKey] = true
+			hooksSeenTargets[contentTargetKey] = true
 
 			// Read current hooks from existing file
 			var currentHooks any
@@ -238,7 +242,13 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 			if format == "codex_notify" {
 				desiredHooks = buildHooksCodex(agent, hookCfg)
 			} else {
-				desiredHooks = buildHooksClaude(agent, hookCfg)
+				desired := buildHooksClaude(agent, hookCfg)
+				current, _ := currentHooks.(map[string]any)
+				desiredHooks = mergeUnmanagedHookEvents(
+					current,
+					desired,
+					tx.GetBool(hookCfg, "preserve_unmanaged_events", false),
+				)
 			}
 
 			currentJSON, _ := json.Marshal(currentHooks)

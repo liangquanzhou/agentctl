@@ -93,6 +93,22 @@ func buildHooksCodex(agent string, hookCfg map[string]any) []string {
 	return result
 }
 
+// mergeUnmanagedHookEvents preserves host-managed event groups while letting
+// agentctl fully replace every event declared in its own config.
+func mergeUnmanagedHookEvents(current, desired map[string]any, preserve bool) map[string]any {
+	if !preserve {
+		return desired
+	}
+	merged := make(map[string]any, len(current)+len(desired))
+	for event, hooks := range current {
+		merged[event] = hooks
+	}
+	for event, hooks := range desired {
+		merged[event] = hooks
+	}
+	return merged
+}
+
 // ── Config loading ───────────────────────────────────────────────────
 
 // loadHooksConfig loads hooks/config.json from configDir.
@@ -199,7 +215,13 @@ func applyHookChange(hooksCfg map[string]any, agent, path string) error {
 		}
 		full[adapter.InjectKey] = anySlice
 	} else {
-		full[adapter.InjectKey] = buildHooksClaude(agent, hookCfg)
+		desired := buildHooksClaude(agent, hookCfg)
+		current, _ := full[adapter.InjectKey].(map[string]any)
+		full[adapter.InjectKey] = mergeUnmanagedHookEvents(
+			current,
+			desired,
+			tx.GetBool(hookCfg, "preserve_unmanaged_events", false),
+		)
 	}
 
 	// Write back

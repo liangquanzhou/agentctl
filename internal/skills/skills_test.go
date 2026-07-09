@@ -174,6 +174,30 @@ func TestSkillsStatus_EmptyTargets(t *testing.T) {
 	}
 }
 
+func TestSkillsStatus_IgnoresRepositoryAndOSMetadata(t *testing.T) {
+	srcDir := t.TempDir()
+	tgtDir := t.TempDir()
+
+	createSkill(t, srcDir, "alpha", "# Alpha", map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".DS_Store":   "source metadata",
+		"docs/run.md": "real content",
+	})
+	createSkill(t, tgtDir, "alpha", "# Alpha", map[string]string{
+		".git/HEAD":   "ref: refs/heads/old\n",
+		".DS_Store":   "target metadata",
+		"docs/run.md": "real content",
+	})
+
+	result := SkillsStatus(srcDir, map[string]string{"test-agent": tgtDir})
+	targetResults := result["targets"].([]map[string]any)
+	tr := targetResults[0]
+
+	if tr["drift"] != 0 || tr["unsynced"] != 0 {
+		t.Fatalf("metadata-only differences should be synced, got %#v", tr)
+	}
+}
+
 func TestSkillsConfig_FilteredSkillsMatchesAliases(t *testing.T) {
 	allSkills := map[string]string{
 		"alpha": "/tmp/alpha",
@@ -850,6 +874,42 @@ func TestReplaceTree_DryRunMakesNoChanges(t *testing.T) {
 	}
 }
 
+func TestReplaceTree_SkipsRepositoryAndOSMetadata(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := filepath.Join(t.TempDir(), "dest")
+
+	for path, content := range map[string]string{
+		"SKILL.md":       "# Skill",
+		"scripts/run.sh": "echo ok",
+		".git/HEAD":      "ref: refs/heads/main\n",
+		".DS_Store":      "root metadata",
+		"docs/.DS_Store": "nested metadata",
+	} {
+		fullPath := filepath.Join(srcDir, path)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("create parent for %s: %v", path, err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+
+	if err := replaceTree(srcDir, dstDir, false); err != nil {
+		t.Fatalf("replaceTree failed: %v", err)
+	}
+
+	for _, path := range []string{"SKILL.md", "scripts/run.sh"} {
+		if _, err := os.Stat(filepath.Join(dstDir, path)); err != nil {
+			t.Errorf("%s should be copied: %v", path, err)
+		}
+	}
+	for _, path := range []string{".git", ".DS_Store", "docs/.DS_Store"} {
+		if _, err := os.Stat(filepath.Join(dstDir, path)); !os.IsNotExist(err) {
+			t.Errorf("%s should not be copied", path)
+		}
+	}
+}
+
 // ── hashDir ──────────────────────────────────────────────────────────
 
 func TestHashDir_SkipsSymlinks(t *testing.T) {
@@ -882,6 +942,35 @@ func TestHashDir_EmptyDir(t *testing.T) {
 	h2 := HashDir(dir)
 	if h != h2 {
 		t.Errorf("hashDir of empty dir should be deterministic: %q vs %q", h, h2)
+	}
+}
+
+func TestHashDir_IgnoresRepositoryAndOSMetadata(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+
+	for _, dir := range []string{dir1, dir2} {
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("# Skill"), 0o644); err != nil {
+			t.Fatalf("write SKILL.md: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "objects"), 0o755); err != nil {
+			t.Fatalf("create .git: %v", err)
+		}
+	}
+	os.WriteFile(filepath.Join(dir1, ".git", "HEAD"), []byte("main"), 0o644)
+	os.WriteFile(filepath.Join(dir2, ".git", "HEAD"), []byte("old"), 0o644)
+	os.WriteFile(filepath.Join(dir1, ".DS_Store"), []byte("one"), 0o644)
+	os.WriteFile(filepath.Join(dir2, ".DS_Store"), []byte("two"), 0o644)
+
+	if h1, h2 := HashDir(dir1), HashDir(dir2); h1 != h2 {
+		t.Fatalf("metadata-only differences changed hash: %q vs %q", h1, h2)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir2, "SKILL.md"), []byte("# Changed"), 0o644); err != nil {
+		t.Fatalf("update SKILL.md: %v", err)
+	}
+	if h1, h2 := HashDir(dir1), HashDir(dir2); h1 == h2 {
+		t.Fatal("real skill content change should change hash")
 	}
 }
 

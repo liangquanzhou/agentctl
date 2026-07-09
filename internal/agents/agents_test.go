@@ -18,7 +18,7 @@ func fixturesDir() string {
 func TestBuiltinsContainAllAgents(t *testing.T) {
 	builtins := builtinAgents()
 
-	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn"}
+	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn", "smartwork"}
 	for _, name := range expected {
 		if _, ok := builtins[name]; !ok {
 			t.Errorf("builtinAgents() missing expected agent %q", name)
@@ -104,9 +104,9 @@ func TestLoadAgentRegistry_TOMLAddsNewAgent(t *testing.T) {
 func TestLoadAgentRegistry_NonOverriddenBuiltinsPreserved(t *testing.T) {
 	registry := LoadAgentRegistry(fixturesDir())
 
-	// claude-code, claude-desktop, claude-3p, gemini-cli, antigravity, opencode, openclaw, and trae-cn should be unchanged builtins.
+	// Non-overridden builtins should remain unchanged.
 	builtins := builtinAgents()
-	for _, name := range []string{"claude-code", "claude-desktop", "claude-3p", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn"} {
+	for _, name := range []string{"claude-code", "claude-desktop", "claude-3p", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn", "smartwork"} {
 		got, ok := registry[name]
 		if !ok {
 			t.Errorf("registry missing builtin %q", name)
@@ -213,6 +213,9 @@ func TestBuildAgentSpecs_MatchesBuiltins(t *testing.T) {
 		if spec.Path != defn.MCPPath {
 			t.Errorf("spec[%q].Path = %q, want %q", name, spec.Path, defn.MCPPath)
 		}
+		if len(spec.PreserveServers) != len(defn.MCPPreserve) {
+			t.Errorf("spec[%q].PreserveServers = %v, want %v", name, spec.PreserveServers, defn.MCPPreserve)
+		}
 	}
 }
 
@@ -258,8 +261,8 @@ func TestBuildDisplayOrder_Sorted(t *testing.T) {
 		t.Fatalf("BuildDisplayOrder returned %d items, want %d", len(order), len(registry))
 	}
 
-	// Builtins have display_order 1..9, so expected order:
-	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn"}
+	// Builtins have display_order 1..10, so expected order:
+	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn", "smartwork"}
 	for i, name := range expected {
 		if order[i] != name {
 			t.Errorf("BuildDisplayOrder[%d] = %q, want %q", i, order[i], name)
@@ -271,10 +274,10 @@ func TestBuildDisplayOrder_WithOverride(t *testing.T) {
 	registry := LoadAgentRegistry(fixturesDir())
 	order := BuildDisplayOrder(registry)
 
-	// cursor has display_order=10, should come last.
+	// cursor and smartwork both have display_order=10; alphabetical tie-break applies.
 	last := order[len(order)-1]
-	if last != "cursor" {
-		t.Errorf("BuildDisplayOrder last = %q, want 'cursor' (display_order=10)", last)
+	if last != "smartwork" {
+		t.Errorf("BuildDisplayOrder last = %q, want 'smartwork' (display_order=10 tie-break)", last)
 	}
 
 	// Verify the result is sorted by display order.

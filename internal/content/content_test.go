@@ -326,6 +326,29 @@ func TestBuildHooksClaude_EmptyEvents(t *testing.T) {
 	}
 }
 
+func TestMergeUnmanagedHookEvents(t *testing.T) {
+	current := map[string]any{
+		"Stop":             []any{"old managed hook"},
+		"PostToolUse":      []any{"native guardrail"},
+		"UserPromptSubmit": []any{"native prompt scan"},
+	}
+	desired := map[string]any{
+		"Stop": []any{"new managed hook"},
+	}
+
+	merged := mergeUnmanagedHookEvents(current, desired, true)
+
+	if got := merged["Stop"].([]any)[0]; got != "new managed hook" {
+		t.Fatalf("managed event was not replaced: %v", got)
+	}
+	if _, ok := merged["PostToolUse"]; !ok {
+		t.Fatal("unmanaged PostToolUse event should be preserved")
+	}
+	if _, ok := merged["UserPromptSubmit"]; !ok {
+		t.Fatal("unmanaged UserPromptSubmit event should be preserved")
+	}
+}
+
 // ── buildHooksCodex ──────────────────────────────────────────────────
 
 func TestBuildHooksCodex_TemplateSubstitution(t *testing.T) {
@@ -770,7 +793,7 @@ func TestContentPlan_DetectsNoChange(t *testing.T) {
 	}
 }
 
-func TestContentPlan_RejectsDuplicateTarget(t *testing.T) {
+func TestContentPlan_AllowsDuplicateTargetWithSameDesiredContent(t *testing.T) {
 	tmp := t.TempDir()
 	htmp := homeTmpDir(t)
 	configDir := filepath.Join(tmp, "config")
@@ -794,12 +817,48 @@ func TestContentPlan_RejectsDuplicateTarget(t *testing.T) {
 		},
 	})
 
+	result, err := ContentPlan(configDir, PlanOpts{})
+	if err != nil {
+		t.Fatalf("ContentPlan should allow duplicate target aliases with identical content: %v", err)
+	}
+
+	items, _ := result["items"].([]map[string]any)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 alias items, got %d", len(items))
+	}
+}
+
+func TestContentPlan_RejectsDuplicateTargetWithDifferentDesiredContent(t *testing.T) {
+	tmp := t.TempDir()
+	htmp := homeTmpDir(t)
+	configDir := filepath.Join(tmp, "config")
+	rulesDir := filepath.Join(configDir, "rules")
+	os.MkdirAll(rulesDir, 0o755)
+	writeText(t, filepath.Join(rulesDir, "a.md"), "# A")
+	writeText(t, filepath.Join(rulesDir, "b.md"), "# B")
+
+	targetPath := filepath.Join(htmp, "target", "RULES.md")
+	os.MkdirAll(filepath.Dir(targetPath), 0o755)
+
+	writeJSON(t, filepath.Join(rulesDir, "config.json"), map[string]any{
+		"agents": map[string]any{
+			"agent-alpha": map[string]any{
+				"compose": []any{"a.md"},
+				"target":  targetPath,
+			},
+			"agent-beta": map[string]any{
+				"compose": []any{"b.md"},
+				"target":  targetPath,
+			},
+		},
+	})
+
 	_, err := ContentPlan(configDir, PlanOpts{})
 	if err == nil {
-		t.Fatal("should reject duplicate target")
+		t.Fatal("should reject duplicate target with different desired content")
 	}
-	if !strings.Contains(err.Error(), "duplicate target") {
-		t.Errorf("error should mention 'duplicate target', got: %v", err)
+	if !strings.Contains(err.Error(), "duplicate target with different desired content") {
+		t.Errorf("error should mention duplicate content mismatch, got: %v", err)
 	}
 }
 

@@ -602,7 +602,7 @@ func TestValidateConfig_DetectsIgnoreTargetEscapingHome(t *testing.T) {
 
 // ── Duplicate target detection ────────────────────────────────────────
 
-func TestValidateConfig_DetectsDuplicateRulesTarget(t *testing.T) {
+func TestValidateConfig_AllowsDuplicateRulesTargetWithSameCompose(t *testing.T) {
 	tmp := t.TempDir()
 	mcpDir := filepath.Join(tmp, "mcp")
 	os.MkdirAll(mcpDir, 0o755)
@@ -610,13 +610,14 @@ func TestValidateConfig_DetectsDuplicateRulesTarget(t *testing.T) {
 
 	rulesDir := filepath.Join(tmp, "rules")
 	os.MkdirAll(rulesDir, 0o755)
+	writeText(t, filepath.Join(rulesDir, "a.md"), "# A")
 	writeJSON(t, filepath.Join(rulesDir, "config.json"), map[string]any{
 		"agents": map[string]any{
-			"agent-a": map[string]any{
+			"gemini-cli": map[string]any{
 				"compose": []any{"a.md"},
 				"target":  "~/shared-rules.md",
 			},
-			"agent-b": map[string]any{
+			"antigravity": map[string]any{
 				"compose": []any{"a.md"},
 				"target":  "~/shared-rules.md",
 			},
@@ -624,17 +625,46 @@ func TestValidateConfig_DetectsDuplicateRulesTarget(t *testing.T) {
 	})
 
 	ok, errs := ValidateConfig(tmp)
+	if !ok {
+		t.Fatalf("should allow duplicate rules target aliases with same compose, got: %v", errs)
+	}
+}
+
+func TestValidateConfig_DetectsDuplicateRulesTargetWithDifferentCompose(t *testing.T) {
+	tmp := t.TempDir()
+	mcpDir := filepath.Join(tmp, "mcp")
+	os.MkdirAll(mcpDir, 0o755)
+	writeMCPFiles(t, mcpDir)
+
+	rulesDir := filepath.Join(tmp, "rules")
+	os.MkdirAll(rulesDir, 0o755)
+	writeText(t, filepath.Join(rulesDir, "a.md"), "# A")
+	writeText(t, filepath.Join(rulesDir, "b.md"), "# B")
+	writeJSON(t, filepath.Join(rulesDir, "config.json"), map[string]any{
+		"agents": map[string]any{
+			"gemini-cli": map[string]any{
+				"compose": []any{"a.md"},
+				"target":  "~/shared-rules.md",
+			},
+			"antigravity": map[string]any{
+				"compose": []any{"b.md"},
+				"target":  "~/shared-rules.md",
+			},
+		},
+	})
+
+	ok, errs := ValidateConfig(tmp)
 	if ok {
-		t.Fatal("should fail with duplicate rules targets")
+		t.Fatal("should fail with duplicate rules targets that compose different content")
 	}
 	foundDup := false
 	for _, e := range errs {
-		if strings.Contains(e, "duplicate target") {
+		if strings.Contains(e, "duplicate target with different compose") {
 			foundDup = true
 		}
 	}
 	if !foundDup {
-		t.Errorf("should mention 'duplicate target', got: %v", errs)
+		t.Errorf("should mention duplicate compose mismatch, got: %v", errs)
 	}
 }
 
@@ -692,6 +722,16 @@ func writeMCPFiles(t *testing.T, mcpDir string) {
 		"profilesPerAgent_map": map[string]any{},
 		"disabled_map":         map[string]any{},
 	})
+}
+
+func writeText(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("failed to create dir for %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to write %s: %v", path, err)
+	}
 }
 
 func writeJSON(t *testing.T, path string, data map[string]any) {

@@ -97,7 +97,7 @@ func ValidateConfig(configDir string) (bool, []string) {
 	}
 
 	home := tx.HomeDir()
-	seenTargets := make(map[string]bool)
+	rulesSeenTargets := make(map[string]string)
 	rulesDir := filepath.Join(configDir, "rules")
 
 	if rulesCfg, ok := loaded["rules/config.json"]; ok {
@@ -126,14 +126,19 @@ func ValidateConfig(configDir string) (bool, []string) {
 			if !strings.HasPrefix(resolved, home+string(filepath.Separator)) && resolved != home {
 				errors = append(errors, fmt.Sprintf("rules/config.json agent '%s': target escapes home: %s", agent, target))
 			}
-			if seenTargets[resolved] {
-				errors = append(errors, fmt.Sprintf("rules/config.json: duplicate target %s", target))
+			signature := rulesAliasSignature(ruleCfg)
+			if seenSignature, ok := rulesSeenTargets[resolved]; ok {
+				if seenSignature != signature {
+					errors = append(errors, fmt.Sprintf("rules/config.json: duplicate target with different compose %s", target))
+				}
+			} else {
+				rulesSeenTargets[resolved] = signature
 			}
-			seenTargets[resolved] = true
 		}
 	}
 
 	if hooksCfg, ok := loaded["hooks/config.json"]; ok {
+		hooksSeenTargets := make(map[string]bool)
 		hooksAgents := tx.GetMap(hooksCfg, "agents")
 		for agent, val := range hooksAgents {
 			if !knownAgents[agent] {
@@ -149,10 +154,10 @@ func ValidateConfig(configDir string) (bool, []string) {
 				errors = append(errors, fmt.Sprintf("hooks/config.json agent '%s': target escapes home: %s", agent, target))
 			}
 			hooksKey := resolved + "#hooks"
-			if seenTargets[hooksKey] {
+			if hooksSeenTargets[hooksKey] {
 				errors = append(errors, fmt.Sprintf("hooks/config.json: duplicate hooks target %s", target))
 			}
-			seenTargets[hooksKey] = true
+			hooksSeenTargets[hooksKey] = true
 		}
 	}
 
@@ -203,6 +208,16 @@ func ValidateConfig(configDir string) (bool, []string) {
 	}
 
 	return len(errors) == 0, errors
+}
+
+func rulesAliasSignature(ruleCfg map[string]any) string {
+	compose := tx.GetStringSlice(ruleCfg, "compose")
+	separator := tx.GetString(ruleCfg, "separator", "\n\n")
+	data, _ := json.Marshal(map[string]any{
+		"compose":   compose,
+		"separator": separator,
+	})
+	return string(data)
 }
 
 // validHooksFormats lists the accepted hooks format values.

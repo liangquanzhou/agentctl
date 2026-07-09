@@ -810,6 +810,12 @@ func hashDir(dir string) string {
 		if err != nil {
 			return nil // skip errors
 		}
+		if shouldIgnoreSkillEntry(d) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil // skip symlinks
 		}
@@ -838,9 +844,22 @@ func hashDir(dir string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// replaceTree removes dst (if it exists) and copies the entire src tree into dst.
+// shouldIgnoreSkillEntry reports metadata that is not part of a skill's
+// distributable content. Keep this list narrow so real skill changes still
+// produce drift.
+func shouldIgnoreSkillEntry(d fs.DirEntry) bool {
+	switch d.Name() {
+	case ".git", ".DS_Store":
+		return true
+	default:
+		return false
+	}
+}
+
+// replaceTree removes dst (if it exists) and copies the distributable src tree into dst.
 // If dryRun is true, no filesystem changes are made. Symlinks are skipped to
-// prevent following them to unexpected locations.
+// prevent following them to unexpected locations; repository and OS metadata
+// are excluded using the same rules as hashDir.
 func replaceTree(src, dst string, dryRun bool) error {
 	if dryRun {
 		return nil
@@ -867,6 +886,13 @@ func replaceTree(src, dst string, dryRun bool) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+
+		if shouldIgnoreSkillEntry(d) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 
 		// Skip symlinks to prevent following them to unexpected locations.

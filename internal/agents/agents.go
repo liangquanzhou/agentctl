@@ -20,6 +20,7 @@ type AgentDefinition struct {
 	MCPPath        string
 	MCPInjectKey   string
 	MCPManagedKeys []string
+	MCPPreserve    []string
 	HooksFormat    string   // claude_hooks | codex_hooks | gemini_hooks | codex_notify | "" (none)
 	SkillsTarget   string   // empty string means no skills
 	BinaryNames    []string // executable names for which-style detection
@@ -27,9 +28,10 @@ type AgentDefinition struct {
 
 // AgentSpec is an engine-compatible agent specification.
 type AgentSpec struct {
-	Key      string
-	FileType string
-	Path     string
+	Key             string
+	FileType        string
+	Path            string
+	PreserveServers []string
 }
 
 // ── Built-in defaults ─────────────────────────────────────────────────
@@ -81,6 +83,7 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPPath:        filepath.Join(h, ".codex", "config.toml"),
 			MCPInjectKey:   "mcp_servers",
 			MCPManagedKeys: []string{"mcp_servers"},
+			MCPPreserve:    []string{"browser_bridge"},
 			HooksFormat:    "codex_hooks",
 			SkillsTarget:   filepath.Join(h, ".codex", "skills"),
 			BinaryNames:    []string{"codex"},
@@ -144,6 +147,18 @@ func builtinAgents() map[string]AgentDefinition {
 			HooksFormat:    "",
 			SkillsTarget:   filepath.Join(h, ".trae-cn", "skills"),
 			BinaryNames:    []string{},
+		},
+		"smartwork": {
+			Name:           "smartwork",
+			Aliases:        []string{},
+			DisplayOrder:   10,
+			MCPFileType:    "codex_toml",
+			MCPPath:        filepath.Join(h, ".SmartWork", "config.toml"),
+			MCPInjectKey:   "mcp_servers",
+			MCPManagedKeys: []string{"mcp_servers"},
+			HooksFormat:    "codex_hooks",
+			SkillsTarget:   filepath.Join(h, ".SmartWork", "skills"),
+			BinaryNames:    []string{"smartwork"},
 		},
 	}
 }
@@ -250,6 +265,7 @@ func parseTOML(path string) (AgentDefinition, error) {
 		MCPPath:        expandedMCPPath,
 		MCPInjectKey:   tx.GetString(mcp, "inject_key", "mcpServers"),
 		MCPManagedKeys: tx.GetStringSlice(mcp, "managed_keys"),
+		MCPPreserve:    tx.GetStringSlice(mcp, "preserve_servers"),
 		HooksFormat:    tx.GetString(hooks, "format", ""),
 		SkillsTarget:   expandedSkillsTarget,
 	}, nil
@@ -312,9 +328,10 @@ func BuildAgentSpecs(registry map[string]AgentDefinition) map[string]AgentSpec {
 	specs := make(map[string]AgentSpec)
 	for _, defn := range registry {
 		specs[defn.Name] = AgentSpec{
-			Key:      defn.Name,
-			FileType: defn.MCPFileType,
-			Path:     defn.MCPPath,
+			Key:             defn.Name,
+			FileType:        defn.MCPFileType,
+			Path:            defn.MCPPath,
+			PreserveServers: append([]string{}, defn.MCPPreserve...),
 		}
 	}
 	return specs

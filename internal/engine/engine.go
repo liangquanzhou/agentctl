@@ -22,6 +22,7 @@ import (
 
 // runIDRegex is the strict format for run IDs: YYYYMMDD-HHMMSS-<8hex>.
 var runIDRegex = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{8}$`)
+var envPlaceholderRegex = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
 // RegistryFiles lists the MCP config files that comprise the registry.
 var RegistryFiles = []string{
@@ -205,6 +206,31 @@ func serverEnv(serverSpec map[string]any, envValues map[string]string) map[strin
 	return out
 }
 
+func expandEnvPlaceholders(s string, env map[string]string) string {
+	return envPlaceholderRegex.ReplaceAllStringFunc(s, func(match string) string {
+		parts := envPlaceholderRegex.FindStringSubmatch(match)
+		if len(parts) != 2 {
+			return match
+		}
+		if val, ok := env[parts[1]]; ok {
+			return val
+		}
+		return match
+	})
+}
+
+func expandArgsEnv(args []any, env map[string]string) []any {
+	out := make([]any, 0, len(args))
+	for _, arg := range args {
+		if s, ok := arg.(string); ok {
+			out = append(out, expandEnvPlaceholders(s, env))
+			continue
+		}
+		out = append(out, cloneValue(arg))
+	}
+	return out
+}
+
 // ── Desired state builders ──────────────────────────────────────────
 
 // buildDesiredMCPServers builds the desired MCP config for standard agents
@@ -217,10 +243,19 @@ func buildDesiredMCPServers(agent string, registry map[string]map[string]any, en
 		if spec == nil {
 			continue
 		}
+		env := serverEnv(spec, envValues)
 		entry := map[string]any{
 			"command": tx.GetString(spec, "command", ""),
-			"args":    getArgsSlice(spec),
-			"env":     serverEnv(spec, envValues),
+			"args":    expandArgsEnv(getArgsSlice(spec), env),
+			"env":     env,
+		}
+		if agent == "codex" {
+			if timeout, ok := spec["startup_timeout_sec"]; ok {
+				if f, ok := timeout.(float64); ok && f == float64(int64(f)) {
+					timeout = int64(f)
+				}
+				entry["startup_timeout_sec"] = timeout
+			}
 		}
 		desired[serverName] = entry
 	}
@@ -239,7 +274,8 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 		}
 
 		cmd := tx.GetString(spec, "command", "")
-		args := getArgsSlice(spec)
+		env := serverEnv(spec, envValues)
+		args := expandArgsEnv(getArgsSlice(spec), env)
 		command := make([]any, 0, 1+len(args))
 		command = append(command, cmd)
 		for _, a := range args {
@@ -251,7 +287,6 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 			"command": command,
 			"enabled": true,
 		}
-		env := serverEnv(spec, envValues)
 		if len(env) > 0 {
 			item["environment"] = env
 		}
@@ -382,6 +417,24 @@ func renderUpdated(agent string, spec agents.AgentSpec, full map[string]any, des
 	return updated
 }
 
+// mergePreservedServers carries forward host-managed MCP servers that are
+// explicitly excluded from agentctl ownership.
+func mergePreservedServers(current, desired map[string]any, preserve []string) map[string]any {
+	if len(preserve) == 0 {
+		return desired
+	}
+	merged := shallowCopyMap(desired)
+	for _, name := range preserve {
+		if _, managed := merged[name]; managed {
+			continue
+		}
+		if server, exists := current[name]; exists {
+			merged[name] = server
+		}
+	}
+	return merged
+}
+
 // writeTarget writes the rendered config to disk using the appropriate format.
 func writeTarget(path string, spec agents.AgentSpec, data map[string]any) error {
 	switch spec.FileType {
@@ -467,6 +520,7 @@ func planInternal(configDir, secretsDir string) (*PlanResult, error) {
 		if err != nil {
 			return nil, fmt.Errorf("current state for %s: %w", agentName, err)
 		}
+		desired = mergePreservedServers(current, desired, spec.PreserveServers)
 		changed := normalize(current) != normalize(desired)
 
 		resultAgents = append(resultAgents, PlanAgent{
