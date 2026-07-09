@@ -225,6 +225,51 @@ func TestSkillsConfig_FilteredSkillsMatchesAliases(t *testing.T) {
 	}
 }
 
+func TestSkillsConfig_EmptyListMeansNoSkills(t *testing.T) {
+	allSkills := map[string]string{
+		"alpha": "/tmp/alpha",
+		"beta":  "/tmp/beta",
+	}
+
+	cfg := &SkillsConfig{
+		Agents: map[string]AgentSkillsSpec{
+			"gemini": {Skills: []string{}},
+		},
+	}
+	if filtered := cfg.FilteredSkills("gemini", allSkills); len(filtered) != 0 {
+		t.Fatalf("explicit empty list should yield no skills, got %#v", filtered)
+	}
+
+	// Agent absent from config still receives everything.
+	if filtered := cfg.FilteredSkills("codex", allSkills); len(filtered) != len(allSkills) {
+		t.Fatalf("unlisted agent should receive all skills, got %#v", filtered)
+	}
+}
+
+func TestLoadSkillsConfig_EmptyListSurvivesRoundTrip(t *testing.T) {
+	configDir := t.TempDir()
+	skillsDir := filepath.Join(configDir, "skills")
+	if err := os.MkdirAll(skillsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"agents": {"claude": {"skills": ["*"]}, "gemini": {"skills": []}}}`
+	if err := os.WriteFile(filepath.Join(skillsDir, "config.json"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := LoadSkillsConfig(configDir)
+	if cfg == nil {
+		t.Fatal("config should load")
+	}
+	allSkills := map[string]string{"alpha": "/tmp/alpha"}
+	if filtered := cfg.FilteredSkills("gemini", allSkills); len(filtered) != 0 {
+		t.Fatalf("loaded empty list should yield no skills, got %#v", filtered)
+	}
+	if filtered := cfg.FilteredSkills("claude", allSkills); len(filtered) != 1 {
+		t.Fatalf("wildcard agent should receive all skills, got %#v", filtered)
+	}
+}
+
 // ── SkillsSync ───────────────────────────────────────────────────────
 
 func TestSkillsSync_CopiesAndRemovesStale(t *testing.T) {

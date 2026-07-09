@@ -10,14 +10,15 @@ import (
 )
 
 // SkillsConfig controls per-agent skill filtering.
-// Agents not listed (or with ["*"]) receive all skills.
+// Agents not listed (or with ["*"]) receive all skills;
+// an explicit empty list ([]) means the agent receives no skills.
 type SkillsConfig struct {
 	Agents map[string]AgentSkillsSpec `json:"agents"`
 }
 
 // AgentSkillsSpec defines which skills an agent should receive.
 type AgentSkillsSpec struct {
-	Skills []string `json:"skills"` // ["*"] = all; explicit list = only those
+	Skills []string `json:"skills"` // ["*"] = all; explicit list = only those; [] = none
 }
 
 // LoadSkillsConfig reads the skills config from configDir/skills/config.json.
@@ -73,14 +74,18 @@ func LoadSkillsConfig(configDir string) *SkillsConfig {
 
 // FilteredSkills returns the subset of allSkills that agentName should receive.
 // Returns allSkills unchanged if: config is nil, agent is not in config,
-// agent has no skills list, or list contains "*".
+// or list contains "*". An agent configured with an explicit empty list
+// receives no skills (decommissioned agent).
 func (c *SkillsConfig) FilteredSkills(agentName string, allSkills map[string]string) map[string]string {
 	if c == nil {
 		return allSkills
 	}
 	spec, ok := c.lookupAgentSpec(agentName)
-	if !ok || len(spec.Skills) == 0 {
+	if !ok {
 		return allSkills
+	}
+	if len(spec.Skills) == 0 {
+		return map[string]string{}
 	}
 	for _, s := range spec.Skills {
 		if s == "*" {
