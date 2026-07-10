@@ -110,6 +110,26 @@ agentctl status
 └── secrets/          # 加密密钥（age）
 ```
 
+### 禁用 Agent
+
+在 agent 的 TOML override 里设 `enabled = false`，即可将其整体移出管控：
+
+```toml
+# ~/.config/agentctl/agents/trae-cn.toml
+[agent]
+name = "trae-cn"
+enabled = false
+
+[mcp]
+path = "~/Library/Application Support/Trae CN/User/mcp.json"
+```
+
+禁用后所有分发面（MCP apply、rules/hooks/commands/ignore、skills sync）都会跳过该 agent，但它仍出现在 `agentctl agents list`（Enabled 列为 no），其在 profiles/rules 配置里的残留条目也不会触发校验报错。语义上禁用 = **暂停分发**，不会删除已写入的 target 文件和 desired-state 配置；需要彻底下线请手动清理。
+
+### 按 Agent 过滤 Skills
+
+`skills/config.json` 控制每个 agent 收到哪些 skills：`["*"]`（或不列出该 agent）= 全量分发；显式列表 = 只发这些；`[]` = 一个不发（适合已下线的 agent，下次 sync 会清掉已分发副本）。
+
 ### 私有 Skill 源
 
 在 `skills/sources.json` 中注册私有 git 源（GitLab、自建 git 等）：

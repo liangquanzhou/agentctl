@@ -113,6 +113,28 @@ Default config directory: `~/.config/agentctl/`
 └── secrets/          # Encrypted secrets (age)
 ```
 
+### Disabling an Agent
+
+Set `enabled = false` in the agent's TOML override to take it out of management:
+
+```toml
+# ~/.config/agentctl/agents/trae-cn.toml
+[agent]
+name = "trae-cn"
+enabled = false
+
+[mcp]
+path = "~/Library/Application Support/Trae CN/User/mcp.json"
+```
+
+A disabled agent is skipped by every distribution plane (MCP apply, rules /
+hooks / commands / ignore, skills sync) but stays visible in
+`agentctl agents list` with `Enabled: no`, and its leftover entries in
+profiles/rules configs are tolerated by validation. Semantics: disabling
+**pauses distribution** — it does not delete already-written target files or
+the agent's desired-state entries. Clean those up manually for a full
+decommission.
+
 ### Per-Agent Skill Filtering
 
 `skills/config.json` controls which skills each agent receives:

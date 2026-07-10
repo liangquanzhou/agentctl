@@ -1401,3 +1401,67 @@ func TestSortedMapKeys_Empty(t *testing.T) {
 		t.Errorf("sortedMapKeys of empty map should be empty, got %v", keys)
 	}
 }
+
+// ── Disabled agents ──────────────────────────────────────────────────
+
+func TestContentPlan_SkipsDisabledAgent(t *testing.T) {
+	// EvalSymlinks: macOS TempDir is /var/folders → /private/var; IsUnderHome
+	// compares resolved home against literal not-yet-existing paths.
+	tmpHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", tmpHome)
+	ResetDisabledAgentsCache()
+	t.Cleanup(ResetDisabledAgentsCache)
+
+	agentsDir := filepath.Join(tmpHome, ".config", "agentctl", "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, filepath.Join(agentsDir, "ghost.toml"), `
+[agent]
+name = "ghost"
+enabled = false
+
+[mcp]
+path = "~/.ghost/config.json"
+`)
+
+	configDir := filepath.Join(tmpHome, "config")
+	rulesDir := filepath.Join(configDir, "rules")
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, filepath.Join(rulesDir, "a.md"), "# A")
+	writeJSON(t, filepath.Join(rulesDir, "config.json"), map[string]any{
+		"agents": map[string]any{
+			"ghost": map[string]any{
+				"compose": []any{"a.md"},
+				"target":  filepath.Join(tmpHome, "ghost-RULES.md"),
+			},
+			"live-agent": map[string]any{
+				"compose": []any{"a.md"},
+				"target":  filepath.Join(tmpHome, "live-RULES.md"),
+			},
+		},
+	})
+
+	result, err := ContentPlan(configDir, PlanOpts{TypeFilter: "rules"})
+	if err != nil {
+		t.Fatalf("ContentPlan failed: %v", err)
+	}
+	items, _ := result["items"].([]map[string]any)
+	foundLive := false
+	for _, item := range items {
+		if item["agent"] == "ghost" {
+			t.Error("disabled agent 'ghost' must be skipped by ContentPlan")
+		}
+		if item["agent"] == "live-agent" {
+			foundLive = true
+		}
+	}
+	if !foundLive {
+		t.Error("enabled agent 'live-agent' missing from plan")
+	}
+}

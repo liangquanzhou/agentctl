@@ -1,0 +1,13 @@
+[agent]
+name = "ghost"
+aliases = ["gh"]
+display_order = 3
+enabled = false
+
+[mcp]
+file_type = "json"
+path = "~/.ghost/config.json"
+inject_key = "mcpServers"
+
+[skills]
+target_dir = "~/.ghost/skills"

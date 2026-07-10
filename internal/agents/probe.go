@@ -9,6 +9,7 @@ import (
 // ProbeStatus describes the detected state of an agent on the local machine.
 type ProbeStatus struct {
 	Name           string `json:"name"`
+	Enabled        bool   `json:"enabled"`         // false when disabled via [agent] enabled = false
 	Installed      bool   `json:"installed"`       // config path parent dir exists
 	ConfigFound    bool   `json:"config_found"`    // MCP config file exists
 	ConfigWritable bool   `json:"config_writable"` // MCP config file/dir is writable
@@ -29,7 +30,7 @@ func ProbeAll(registry map[string]AgentDefinition) []ProbeStatus {
 }
 
 func probeOne(defn AgentDefinition) ProbeStatus {
-	ps := ProbeStatus{Name: defn.Name}
+	ps := ProbeStatus{Name: defn.Name, Enabled: !defn.Disabled}
 
 	mcpPath := defn.MCPPath
 	if mcpPath == "" {

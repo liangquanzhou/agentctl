@@ -24,6 +24,7 @@ type AgentDefinition struct {
 	HooksFormat    string   // claude_hooks | codex_hooks | gemini_hooks | codex_notify | "" (none)
 	SkillsTarget   string   // empty string means no skills
 	BinaryNames    []string // executable names for which-style detection
+	Disabled       bool     // [agent] enabled = false in override TOML; execution-plane helpers skip it
 }
 
 // AgentSpec is an engine-compatible agent specification.
@@ -242,6 +243,13 @@ func parseTOML(path string) (AgentDefinition, error) {
 		}
 	}
 
+	enabled := true
+	if v, ok := agent["enabled"]; ok {
+		if b, ok := v.(bool); ok {
+			enabled = b
+		}
+	}
+
 	skillsDir := tx.GetString(skills, "target_dir", "")
 
 	expandedMCPPath := tx.ExpandUser(mcpPath)
@@ -268,6 +276,7 @@ func parseTOML(path string) (AgentDefinition, error) {
 		MCPPreserve:    tx.GetStringSlice(mcp, "preserve_servers"),
 		HooksFormat:    tx.GetString(hooks, "format", ""),
 		SkillsTarget:   expandedSkillsTarget,
+		Disabled:       !enabled,
 	}, nil
 }
 
@@ -310,11 +319,31 @@ func LoadAgentRegistry(agentsDir string) map[string]AgentDefinition {
 }
 
 // ── Builder helpers ───────────────────────────────────────────────────
+//
+// The registry is a catalog: it always contains every known agent, including
+// disabled ones (so `agents list`, validation and re-enabling keep working).
+// Execution-plane helpers (BuildAgentSpecs, BuildSkillsTargets,
+// BuildManagedKeys) return the active view: disabled agents are skipped, so
+// MCP apply, skills sync and content distribution never touch them.
+// BuildAliasMap and BuildDisplayOrder keep the full catalog: a disabled agent
+// is still a known identity for name resolution and inventory display.
+
+// sortedNames returns registry keys in deterministic order.
+func sortedNames(registry map[string]AgentDefinition) []string {
+	names := make([]string, 0, len(registry))
+	for name := range registry {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 // BuildAliasMap builds alias -> canonical name mapping (lower-cased keys).
+// Iteration is name-sorted so alias collisions resolve deterministically.
 func BuildAliasMap(registry map[string]AgentDefinition) map[string]string {
 	aliases := make(map[string]string)
-	for _, defn := range registry {
+	for _, name := range sortedNames(registry) {
+		defn := registry[name]
 		aliases[strings.ToLower(defn.Name)] = defn.Name
 		for _, alias := range defn.Aliases {
 			aliases[strings.ToLower(alias)] = defn.Name
@@ -323,10 +352,30 @@ func BuildAliasMap(registry map[string]AgentDefinition) map[string]string {
 	return aliases
 }
 
-// BuildAgentSpecs builds engine-compatible AgentSpec map.
+// DisabledNames returns the lower-cased canonical names and aliases of all
+// disabled agents, for consumers that iterate config keys directly (content
+// plane) rather than through the Build* helpers.
+func DisabledNames(registry map[string]AgentDefinition) map[string]bool {
+	disabled := make(map[string]bool)
+	for _, defn := range registry {
+		if !defn.Disabled {
+			continue
+		}
+		disabled[strings.ToLower(defn.Name)] = true
+		for _, alias := range defn.Aliases {
+			disabled[strings.ToLower(alias)] = true
+		}
+	}
+	return disabled
+}
+
+// BuildAgentSpecs builds engine-compatible AgentSpec map (enabled agents only).
 func BuildAgentSpecs(registry map[string]AgentDefinition) map[string]AgentSpec {
 	specs := make(map[string]AgentSpec)
 	for _, defn := range registry {
+		if defn.Disabled {
+			continue
+		}
 		specs[defn.Name] = AgentSpec{
 			Key:             defn.Name,
 			FileType:        defn.MCPFileType,
@@ -337,11 +386,11 @@ func BuildAgentSpecs(registry map[string]AgentDefinition) map[string]AgentSpec {
 	return specs
 }
 
-// BuildSkillsTargets builds skills-compatible targets map.
+// BuildSkillsTargets builds skills-compatible targets map (enabled agents only).
 func BuildSkillsTargets(registry map[string]AgentDefinition) map[string]string {
 	targets := make(map[string]string)
 	for _, defn := range registry {
-		if defn.SkillsTarget == "" {
+		if defn.Disabled || defn.SkillsTarget == "" {
 			continue
 		}
 		// Primary key: first alias (backward compat) or agent name
@@ -381,10 +430,13 @@ func BuildDisplayOrder(registry map[string]AgentDefinition) []string {
 	return result
 }
 
-// BuildManagedKeys builds agent -> managed_keys mapping.
+// BuildManagedKeys builds agent -> managed_keys mapping (enabled agents only).
 func BuildManagedKeys(registry map[string]AgentDefinition) map[string][]string {
 	keys := make(map[string][]string)
 	for _, defn := range registry {
+		if defn.Disabled {
+			continue
+		}
 		keys[defn.Name] = append([]string{}, defn.MCPManagedKeys...)
 	}
 	return keys

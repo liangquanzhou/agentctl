@@ -43,12 +43,13 @@ func newAgentsListCmd() *cobra.Command {
 				return nil
 			}
 
-			headers := []string{"Agent", "Installed", "Config", "Writable", "MCP Path"}
+			headers := []string{"Agent", "Enabled", "Installed", "Config", "Writable", "MCP Path"}
 			var rows [][]string
 			for _, p := range probes {
 				defn := registry[p.Name]
 				rows = append(rows, []string{
 					p.Name,
+					boolMark(p.Enabled),
 					boolMark(p.Installed),
 					boolMark(p.ConfigFound),
 					boolMark(p.ConfigWritable),

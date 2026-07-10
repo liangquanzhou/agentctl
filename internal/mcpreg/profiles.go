@@ -14,13 +14,18 @@ import (
 // Internal: agent resolution
 // ---------------------------------------------------------------------------
 
-// allAgents collects every known agent from the builtin registry, profiles, and
-// compat layer, returning them sorted alphabetically.
+// allAgents collects every known agent from the registry (enabled only),
+// profiles, and compat layer, returning them sorted alphabetically. Disabled
+// agents are excluded from the registry contribution, but names still present
+// in profiles/compat desired state remain addressable.
 func allAgents(profiles, compat map[string]any) []string {
 	seen := make(map[string]struct{})
 
-	// Builtin registry.
-	for name := range registry() {
+	// Registry (enabled agents only).
+	for name, defn := range registry() {
+		if defn.Disabled {
+			continue
+		}
 		seen[name] = struct{}{}
 	}
 

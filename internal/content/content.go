@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	agentreg "agentctl/internal/agents"
 	"agentctl/internal/tx"
 )
 
@@ -23,6 +25,24 @@ import (
 // DefaultConfigDir returns the canonical agentctl config directory.
 func DefaultConfigDir() string {
 	return filepath.Join(tx.HomeDir(), ".config", "agentctl")
+}
+
+// ── Disabled agents ──────────────────────────────────────────────────
+
+var disabledCache map[string]bool
+
+// agentDisabled reports whether a config "agents" key refers to a disabled
+// agent, so all content planes (rules/hooks/commands/ignore) skip its entries.
+func agentDisabled(name string) bool {
+	if disabledCache == nil {
+		disabledCache = agentreg.DisabledNames(agentreg.LoadAgentRegistry(""))
+	}
+	return disabledCache[strings.ToLower(name)]
+}
+
+// ResetDisabledAgentsCache clears the cached disabled set (intended for testing).
+func ResetDisabledAgentsCache() {
+	disabledCache = nil
 }
 
 // ── Option structs ───────────────────────────────────────────────────
@@ -97,6 +117,9 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 	if opts.TypeFilter == "" || opts.TypeFilter == "rules" {
 		agents := tx.GetMap(rulesCfg, "agents")
 		for _, agent := range sortedMapKeys(agents) {
+			if agentDisabled(agent) {
+				continue
+			}
 			ruleCfgRaw := agents[agent]
 			ruleCfg, ok := ruleCfgRaw.(map[string]any)
 			if !ok {
@@ -185,6 +208,9 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 		}
 		agents := tx.GetMap(hooksCfg, "agents")
 		for _, agent := range sortedMapKeys(agents) {
+			if agentDisabled(agent) {
+				continue
+			}
 			hookCfgRaw := agents[agent]
 			hookCfg, ok := hookCfgRaw.(map[string]any)
 			if !ok {
@@ -276,6 +302,9 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 		commandsDir := filepath.Join(configDir, "commands")
 		agents := tx.GetMap(commandsCfg, "agents")
 		for _, agent := range sortedMapKeys(agents) {
+			if agentDisabled(agent) {
+				continue
+			}
 			cmdCfgRaw := agents[agent]
 			cmdCfg, ok := cmdCfgRaw.(map[string]any)
 			if !ok {
@@ -309,6 +338,9 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 			desiredIgnore := buildIgnoreContent(patterns)
 			agents := tx.GetMap(ignoreCfg, "agents")
 			for _, agent := range sortedMapKeys(agents) {
+				if agentDisabled(agent) {
+					continue
+				}
 				ignCfgRaw := agents[agent]
 				ignCfg, ok := ignCfgRaw.(map[string]any)
 				if !ok {

@@ -331,3 +331,75 @@ func TestBuildManagedKeys(t *testing.T) {
 		t.Errorf("codex managed_keys = %v, want [mcp_servers]", cxKeys)
 	}
 }
+
+// ── Disabled agents ──────────────────────────────────────────────────
+
+func TestLoadAgentRegistry_DisabledFlag(t *testing.T) {
+	registry := LoadAgentRegistry(fixturesDir())
+
+	ghost, ok := registry["ghost"]
+	if !ok {
+		t.Fatal("registry missing 'ghost' — disabled agents must stay in the catalog")
+	}
+	if !ghost.Disabled {
+		t.Error("ghost should be Disabled (enabled = false in TOML)")
+	}
+	if cursor := registry["cursor"]; cursor.Disabled {
+		t.Error("cursor has no enabled key and must default to enabled")
+	}
+}
+
+func TestExecutionHelpers_SkipDisabled(t *testing.T) {
+	registry := LoadAgentRegistry(fixturesDir())
+
+	if _, ok := BuildAgentSpecs(registry)["ghost"]; ok {
+		t.Error("BuildAgentSpecs must skip disabled agents")
+	}
+	skillsTargets := BuildSkillsTargets(registry)
+	if _, ok := skillsTargets["ghost"]; ok {
+		t.Error("BuildSkillsTargets must skip disabled agents (canonical key)")
+	}
+	if _, ok := skillsTargets["gh"]; ok {
+		t.Error("BuildSkillsTargets must skip disabled agents (alias key)")
+	}
+	if _, ok := BuildManagedKeys(registry)["ghost"]; ok {
+		t.Error("BuildManagedKeys must skip disabled agents")
+	}
+
+	// Catalog-facing helpers keep the full set.
+	if _, ok := BuildAliasMap(registry)["ghost"]; !ok {
+		t.Error("BuildAliasMap must keep disabled agents (known identity)")
+	}
+	found := false
+	for _, name := range BuildDisplayOrder(registry) {
+		if name == "ghost" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("BuildDisplayOrder must keep disabled agents (inventory display)")
+	}
+}
+
+func TestDisabledNames_IncludesAliases(t *testing.T) {
+	registry := LoadAgentRegistry(fixturesDir())
+	disabled := DisabledNames(registry)
+	if !disabled["ghost"] || !disabled["gh"] {
+		t.Errorf("DisabledNames should contain canonical name and alias, got %v", disabled)
+	}
+	if disabled["codex"] {
+		t.Error("enabled agent must not appear in DisabledNames")
+	}
+}
+
+func TestProbeAll_ReportsEnabled(t *testing.T) {
+	registry := LoadAgentRegistry(fixturesDir())
+	for _, ps := range ProbeAll(registry) {
+		if ps.Name == "ghost" && ps.Enabled {
+			t.Error("ghost probe should report Enabled=false")
+		}
+		if ps.Name == "codex" && !ps.Enabled {
+			t.Error("codex probe should report Enabled=true")
+		}
+	}
+}
