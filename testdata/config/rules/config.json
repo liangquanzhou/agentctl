@@ -12,7 +12,7 @@
     },
     "codex": {
       "compose": ["shared.md", "codex.md"],
-      "target": "~/.codex/instructions.md",
+      "target": "~/.codex/AGENTS.md",
       "separator": "\n\n"
     }
   }

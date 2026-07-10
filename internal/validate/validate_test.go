@@ -747,3 +747,89 @@ func writeJSON(t *testing.T, path string, data map[string]any) {
 		t.Fatalf("failed to write %s: %v", path, err)
 	}
 }
+
+// ── Consumption-convention checks ────────────────────────────────────
+
+func copyConfigFixture(t *testing.T, dst string) {
+	t.Helper()
+	src := configFixture()
+	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("copy fixture: %v", err)
+	}
+}
+
+func TestValidateConfig_StaleRulesTarget(t *testing.T) {
+	tmpHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", tmpHome)
+
+	configDir := filepath.Join(tmpHome, "config")
+	copyConfigFixture(t, configDir)
+
+	// Point the codex rules target at the known-stale filename.
+	rulesCfgPath := filepath.Join(configDir, "rules", "config.json")
+	data, err := os.ReadFile(rulesCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	agentsMap := cfg["agents"].(map[string]any)
+	agentsMap["codex"].(map[string]any)["target"] = "~/.codex/instructions.md"
+	out, _ := json.Marshal(cfg)
+	if err := os.WriteFile(rulesCfgPath, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hasStaleError := func(errs []string) bool {
+		for _, e := range errs {
+			if strings.Contains(e, "stale target") && strings.Contains(e, "instructions.md") {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("enabled agent gets error", func(t *testing.T) {
+		_, errs := ValidateConfig(configDir)
+		if !hasStaleError(errs) {
+			t.Errorf("expected stale-target error for codex instructions.md, got: %v", errs)
+		}
+	})
+
+	t.Run("disabled agent is exempt", func(t *testing.T) {
+		agentsDir := filepath.Join(tmpHome, ".config", "agentctl", "agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		toml := "[agent]\nname = \"codex\"\nenabled = false\n\n[mcp]\npath = \"~/.codex/config.toml\"\n"
+		if err := os.WriteFile(filepath.Join(agentsDir, "codex.toml"), []byte(toml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(agentsDir) })
+
+		_, errs := ValidateConfig(configDir)
+		if hasStaleError(errs) {
+			t.Errorf("disabled agent must be exempt from stale-target check, got: %v", errs)
+		}
+	})
+}

@@ -27,7 +27,7 @@ type InitResult struct {
 // rulesTarget maps agent name to the global rules target file path.
 var rulesTarget = map[string]string{
 	"claude-code": "~/.claude/CLAUDE.md",
-	"codex":       "~/.codex/instructions.md",
+	"codex":       "~/.codex/AGENTS.md",
 	"gemini-cli":  "~/.gemini/GEMINI.md",
 	"opencode":    "~/.config/opencode/AGENTS.md",
 }

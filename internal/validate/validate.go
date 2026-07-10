@@ -15,6 +15,16 @@ import (
 // MCP schema files that must exist.
 var mcpFiles = []string{"servers.json", "profiles.json", "compat.json"}
 
+// staleTargetConventions lists rules targets that the owning tool no longer
+// reads — composing them succeeds but the agent silently ignores the file
+// ("compose succeeded ≠ consumed").
+var staleTargetConventions = []struct {
+	Path string // ~-prefixed target path known to be stale
+	Hint string
+}{
+	{"~/.codex/instructions.md", "codex >=0.14 only reads ~/.codex/AGENTS.md; instructions.md is silently ignored"},
+}
+
 // ValidateConfig validates the concept-based config directory layout.
 // Returns (ok, errors).
 func ValidateConfig(configDir string) (bool, []string) {
@@ -85,9 +95,13 @@ func ValidateConfig(configDir string) (bool, []string) {
 	// ── Cross-file checks (content) ─────────────────────────────────
 
 	// Build set of known agent names (canonical + aliases) for validation.
-	agentsDir := filepath.Join(configDir, "agents")
-	registry := agents.LoadAgentRegistry(agentsDir)
+	// The agent registry is a machine-global resource (~/.config/agentctl/agents),
+	// NOT config-dir-local: engine/skills/content always load the global registry,
+	// so validate must read the same source or enabled/disabled state would
+	// diverge between validation and execution.
+	registry := agents.LoadAgentRegistry("")
 	aliasMap := agents.BuildAliasMap(registry)
+	disabledNames := agents.DisabledNames(registry)
 	knownAgents := make(map[string]bool)
 	for name := range registry {
 		knownAgents[name] = true
@@ -125,6 +139,17 @@ func ValidateConfig(configDir string) (bool, []string) {
 			resolved := resolveForValidation(target)
 			if !strings.HasPrefix(resolved, home+string(filepath.Separator)) && resolved != home {
 				errors = append(errors, fmt.Sprintf("rules/config.json agent '%s': target escapes home: %s", agent, target))
+			}
+			// Consumption-convention check: a compose that succeeds is not
+			// necessarily read — some targets are filenames the tool no
+			// longer honors. Skip disabled agents so stale entries never
+			// block decommissioning.
+			if !disabledNames[strings.ToLower(agent)] {
+				for _, conv := range staleTargetConventions {
+					if resolved == resolveForValidation(conv.Path) {
+						errors = append(errors, fmt.Sprintf("rules/config.json agent '%s': stale target %s — %s", agent, target, conv.Hint))
+					}
+				}
 			}
 			signature := rulesAliasSignature(ruleCfg)
 			if seenSignature, ok := rulesSeenTargets[resolved]; ok {
