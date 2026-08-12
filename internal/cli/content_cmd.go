@@ -15,7 +15,7 @@ import (
 func newContentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "content",
-		Short: "Content plane commands (deprecated: use rules/hooks/commands/ignore)",
+		Short: "Content plane commands (deprecated: use rules/hooks/commands/files/ignore)",
 	}
 	cmd.AddCommand(newContentPlanCmd())
 	cmd.AddCommand(newContentApplyCmd())
@@ -144,7 +144,7 @@ func newContentStatusCmd() *cobra.Command {
 	return cmd
 }
 
-// ── Content type sub-commands (rules/hooks/commands/ignore) ──────────
+// ── Content type sub-commands (rules/hooks/commands/files/ignore) ─────
 
 func newContentTypeCmd(typeName string) *cobra.Command {
 	cmd := &cobra.Command{
@@ -197,9 +197,11 @@ func newContentTypeCmd(typeName string) *cobra.Command {
 	}
 	planCmd.Flags().String("output", "text", "Output format: text|json")
 	planCmd.Flags().Bool("changed-only", false, "Only show changed items")
-	planCmd.Flags().String("agent", "", "Filter to specific agent")
-	planCmd.Flags().String("scope", "global", "Scope: global|project")
-	planCmd.Flags().String("project-dir", "", "Project directory for project scope")
+	if typeName != "files" {
+		planCmd.Flags().String("agent", "", "Filter to specific agent")
+		planCmd.Flags().String("scope", "global", "Scope: global|project")
+		planCmd.Flags().String("project-dir", "", "Project directory for project scope")
+	}
 
 	// apply
 	applyCmd := &cobra.Command{
@@ -264,9 +266,11 @@ func newContentTypeCmd(typeName string) *cobra.Command {
 	}
 	applyCmd.Flags().Bool("break-glass", false, "Emergency override")
 	applyCmd.Flags().String("reason", "", "Reason for break-glass")
-	applyCmd.Flags().String("agent", "", "Filter to specific agent")
-	applyCmd.Flags().String("scope", "global", "Scope: global|project")
-	applyCmd.Flags().String("project-dir", "", "Project directory for project scope")
+	if typeName != "files" {
+		applyCmd.Flags().String("agent", "", "Filter to specific agent")
+		applyCmd.Flags().String("scope", "global", "Scope: global|project")
+		applyCmd.Flags().String("project-dir", "", "Project directory for project scope")
+	}
 
 	// status
 	statusCmd := &cobra.Command{
@@ -312,9 +316,11 @@ func newContentTypeCmd(typeName string) *cobra.Command {
 		},
 	}
 	statusCmd.Flags().Bool("changed-only", false, "Only show changed items")
-	statusCmd.Flags().String("agent", "", "Filter to specific agent")
-	statusCmd.Flags().String("scope", "global", "Scope: global|project")
-	statusCmd.Flags().String("project-dir", "", "Project directory for project scope")
+	if typeName != "files" {
+		statusCmd.Flags().String("agent", "", "Filter to specific agent")
+		statusCmd.Flags().String("scope", "global", "Scope: global|project")
+		statusCmd.Flags().String("project-dir", "", "Project directory for project scope")
+	}
 
 	cmd.AddCommand(planCmd, applyCmd, statusCmd)
 

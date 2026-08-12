@@ -60,6 +60,404 @@ func TestValidateFixtureOK(t *testing.T) {
 	}
 }
 
+func TestValidateMCPServerArgPolicies(t *testing.T) {
+	base := func() map[string]any {
+		return map[string]any{
+			"schema_version": "1",
+			"generated_at":   "2026-08-11T00:00:00Z",
+			"managed_by":     "agentctl",
+			"policies": map[string]any{
+				"forbid_authorization_headers_in_args": true,
+				"forbid_envref_in_args":                true,
+			},
+			"servers": map[string]any{
+				"safe": map[string]any{
+					"args": []any{"--auth-ref", "MCP_TOKEN", "--secrets-file", "/safe/path"},
+				},
+			},
+		}
+	}
+
+	if got := validateMCPSchema("servers.json", base()); got != "" {
+		t.Fatalf("safe auth reference rejected: %s", got)
+	}
+
+	t.Run("authorization header", func(t *testing.T) {
+		data := base()
+		data["servers"].(map[string]any)["unsafe"] = map[string]any{
+			"args": []any{"--header", "Authorization:Bearer sensitive-value"},
+		}
+		got := validateMCPSchema("servers.json", data)
+		if !strings.Contains(got, "Authorization headers are forbidden") {
+			t.Fatalf("expected Authorization policy error, got %q", got)
+		}
+		if strings.Contains(got, "sensitive-value") {
+			t.Fatalf("policy error leaked argument value: %q", got)
+		}
+	})
+
+	t.Run("braced envRef placeholder", func(t *testing.T) {
+		data := base()
+		data["servers"].(map[string]any)["unsafe"] = map[string]any{
+			"args":   []any{"token=${MCP_TOKEN}"},
+			"envRef": []any{"MCP_TOKEN"},
+		}
+		got := validateMCPSchema("servers.json", data)
+		if !strings.Contains(got, "envRef 'MCP_TOKEN' is forbidden in args") {
+			t.Fatalf("expected envRef policy error, got %q", got)
+		}
+	})
+
+	t.Run("shell envRef placeholder", func(t *testing.T) {
+		data := base()
+		data["servers"].(map[string]any)["unsafe"] = map[string]any{
+			"args":   []any{"token=$MCP_TOKEN:sensitive-value"},
+			"envRef": []any{"MCP_TOKEN"},
+		}
+		got := validateMCPSchema("servers.json", data)
+		if !strings.Contains(got, "envRef 'MCP_TOKEN' is forbidden in args") {
+			t.Fatalf("expected shell envRef policy error, got %q", got)
+		}
+		if strings.Contains(got, "sensitive-value") {
+			t.Fatalf("shell envRef policy error leaked argument value: %q", got)
+		}
+	})
+
+	t.Run("shell envRef boundary", func(t *testing.T) {
+		data := base()
+		data["servers"].(map[string]any)["safe-boundaries"] = map[string]any{
+			"args": []any{
+				"$MCP_TOKEN2",
+				"$MCP_TOKEN_SUFFIX",
+				"${MCP_TOKEN2}",
+				"${MCP_TOKEN_SUFFIX}",
+			},
+			"envRef": []any{"MCP_TOKEN"},
+		}
+		if got := validateMCPSchema("servers.json", data); got != "" {
+			t.Fatalf("shell variable prefix produced a false positive: %q", got)
+		}
+	})
+
+	t.Run("unknown policy", func(t *testing.T) {
+		data := base()
+		data["policies"].(map[string]any)["forbid_auth_in_arv"] = true
+		if got := validateMCPSchema("servers.json", data); !strings.Contains(got, "unsupported MCP policy") {
+			t.Fatalf("expected unknown policy error, got %q", got)
+		}
+	})
+}
+
+func TestValidateMCPServerArgPoliciesCoverAgentOverrides(t *testing.T) {
+	servers := map[string]any{
+		"policies": map[string]any{
+			"forbid_authorization_headers_in_args": true,
+			"forbid_envref_in_args":                true,
+		},
+		"servers": map[string]any{
+			"base-env": map[string]any{
+				"args":   []any{"--safe"},
+				"envRef": []any{"MCP_TOKEN"},
+			},
+			"base-args": map[string]any{
+				"args": []any{"token=$MCP_TOKEN"},
+			},
+		},
+	}
+	profiles := map[string]any{
+		"agents": map[string]any{
+			"codex": map[string]any{
+				"servers": []any{"base-env", "base-args"},
+				"overrides": map[string]any{
+					"base-env": map[string]any{
+						"args": []any{"--header", "Authorization:Bearer hidden"},
+					},
+					"base-args": map[string]any{
+						"envRef": []any{"MCP_TOKEN"},
+					},
+				},
+			},
+		},
+	}
+	compat := map[string]any{
+		"legacy_enabled":       false,
+		"profilesPerAgent_map": map[string]any{},
+		"disabled_map":         map[string]any{},
+	}
+	errors := crossCheckMCP(servers, profiles, compat)
+	joined := strings.Join(errors, " | ")
+	if !strings.Contains(joined, "Authorization headers are forbidden") {
+		t.Fatalf("override Authorization header bypassed policy: %v", errors)
+	}
+	if !strings.Contains(joined, "envRef 'MCP_TOKEN' is forbidden in args") {
+		t.Fatalf("split args/envRef override bypassed policy: %v", errors)
+	}
+	if strings.Contains(joined, "hidden") {
+		t.Fatalf("override policy error leaked argument value: %q", joined)
+	}
+}
+
+func TestValidateMCPStreamableHTTPServer(t *testing.T) {
+	base := func(spec map[string]any) map[string]any {
+		return map[string]any{
+			"schema_version": "1",
+			"generated_at":   "2026-08-11T00:00:00Z",
+			"managed_by":     "agentctl",
+			"servers": map[string]any{
+				"remote": spec,
+			},
+		}
+	}
+	valid := map[string]any{
+		"transport": "streamable_http",
+		"url":       "http://127.0.0.1:28582/v1/example/example",
+		"headers": map[string]any{
+			"project-code": "example_project",
+		},
+		"bearerTokenEnvRef": "MCP_TOKEN",
+	}
+	if got := validateMCPSchema("servers.json", base(valid)); got != "" {
+		t.Fatalf("valid streamable HTTP server rejected: %s", got)
+	}
+
+	authenticated := func(serverURL string) map[string]any {
+		return map[string]any{
+			"transport":         "streamable_http",
+			"url":               serverURL,
+			"bearerTokenEnvRef": "MCP_TOKEN",
+		}
+	}
+	for name, serverURL := range map[string]string{
+		"localhost":      "http://localhost:28582/mcp",
+		"localhost fqdn": "http://localhost.:28582/mcp",
+		"127 slash 8":    "http://127.255.1.2:28582/mcp",
+		"ipv6 loopback":  "http://[::1]:28582/mcp",
+		"remote HTTPS":   "https://mcphub.intra.xiaojukeji.com/mcp",
+	} {
+		t.Run("authenticated "+name, func(t *testing.T) {
+			if got := validateMCPSchema("servers.json", base(authenticated(serverURL))); got != "" {
+				t.Fatalf("safe authenticated endpoint rejected: %s", got)
+			}
+		})
+	}
+	if got := validateMCPSchema("servers.json", base(map[string]any{
+		"transport": "streamable_http",
+		"url":       "http://example.test/mcp",
+	})); got != "" {
+		t.Fatalf("unauthenticated HTTP endpoint should remain valid: %s", got)
+	}
+
+	for name, serverURL := range map[string]string{
+		"remote hostname":  "http://mcphub.intra.xiaojukeji.com/private/path",
+		"private address":  "http://10.0.0.1/private/path",
+		"localhost suffix": "http://localhost.attacker.test/private/path",
+		"wildcard address": "http://0.0.0.0/private/path",
+	} {
+		t.Run("authenticated plaintext "+name, func(t *testing.T) {
+			spec := authenticated(serverURL)
+			spec["bearerTokenEnvRef"] = "SENSITIVE_BEARER_REFERENCE"
+			got := validateMCPSchema("servers.json", base(spec))
+			if !strings.Contains(got, "authenticated streamable_http requires HTTPS unless the host is loopback") {
+				t.Fatalf("expected authenticated HTTP rejection, got %q", got)
+			}
+			if strings.Contains(got, serverURL) || strings.Contains(got, "SENSITIVE_BEARER_REFERENCE") {
+				t.Fatalf("authenticated HTTP validation error leaked URL or bearer reference: %q", got)
+			}
+		})
+	}
+
+	tests := []struct {
+		name string
+		spec map[string]any
+		want string
+	}{
+		{
+			name: "unknown transport",
+			spec: map[string]any{"transport": "websocket"},
+			want: "transport must be stdio or streamable_http",
+		},
+		{
+			name: "missing URL",
+			spec: map[string]any{"transport": "streamable_http"},
+			want: "url must be an absolute HTTP(S) URL",
+		},
+		{
+			name: "invalid URL",
+			spec: map[string]any{"transport": "streamable_http", "url": "relative/path"},
+			want: "url must be an absolute HTTP(S) URL",
+		},
+		{
+			name: "mixed stdio command",
+			spec: map[string]any{
+				"transport": "streamable_http",
+				"url":       "https://example.test/mcp",
+				"command":   "mcp-server",
+			},
+			want: "command is not allowed",
+		},
+		{
+			name: "invalid header value",
+			spec: map[string]any{
+				"transport": "streamable_http",
+				"url":       "https://example.test/mcp",
+				"headers": map[string]any{
+					"project-code": 42,
+				},
+			},
+			want: "headers must contain string keys and values",
+		},
+		{
+			name: "literal authorization header",
+			spec: map[string]any{
+				"transport": "streamable_http",
+				"url":       "https://example.test/mcp",
+				"headers": map[string]any{
+					"Authorization": "Bearer sensitive-value",
+				},
+			},
+			want: "Authorization header is not allowed",
+		},
+		{
+			name: "invalid bearer reference",
+			spec: map[string]any{
+				"transport":         "streamable_http",
+				"url":               "https://example.test/mcp",
+				"bearerTokenEnvRef": "not-valid-name",
+			},
+			want: "bearerTokenEnvRef must be an environment variable name",
+		},
+		{
+			name: "remote field on stdio",
+			spec: map[string]any{
+				"command": "mcp-server",
+				"url":     "https://example.test/mcp",
+			},
+			want: "url is only allowed",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := validateMCPSchema("servers.json", base(tt.spec))
+			if !strings.Contains(got, tt.want) {
+				t.Fatalf("expected error containing %q, got %q", tt.want, got)
+			}
+			if strings.Contains(got, "sensitive-value") {
+				t.Fatalf("validation error leaked header value: %q", got)
+			}
+		})
+	}
+
+	if got := validateMCPSchema("servers.json", base(map[string]any{
+		"command": "mcp-server",
+		"args":    []any{"--safe"},
+	})); got != "" {
+		t.Fatalf("legacy stdio server should remain valid: %s", got)
+	}
+}
+
+func TestValidateMCPStreamableHTTPServerCoversAgentOverrides(t *testing.T) {
+	servers := map[string]any{
+		"servers": map[string]any{
+			"remote": map[string]any{
+				"transport": "streamable_http",
+				"url":       "https://example.test/mcp",
+			},
+		},
+	}
+	profiles := map[string]any{
+		"agents": map[string]any{
+			"codex": map[string]any{
+				"servers": []any{"remote"},
+				"overrides": map[string]any{
+					"remote": map[string]any{
+						"url": "relative/path",
+					},
+				},
+			},
+		},
+	}
+	compat := map[string]any{
+		"legacy_enabled": false,
+	}
+	errors := crossCheckMCP(servers, profiles, compat)
+	if joined := strings.Join(errors, " | "); !strings.Contains(joined, "url must be an absolute HTTP(S) URL") {
+		t.Fatalf("invalid remote override bypassed validation: %v", errors)
+	}
+}
+
+func TestValidateMCPStreamableHTTPTransportSwitchOverrides(t *testing.T) {
+	servers := map[string]any{
+		"servers": map[string]any{
+			"remote-to-stdio": map[string]any{
+				"transport":         "streamable_http",
+				"url":               "https://example.test/mcp",
+				"headers":           map[string]any{"project-code": "example"},
+				"bearerTokenEnvRef": "MCP_TOKEN",
+			},
+			"stdio-to-remote": map[string]any{
+				"command": "mcp-server",
+				"args":    []any{"--serve"},
+				"env":     map[string]any{"STATIC": "1"},
+				"envRef":  []any{"MCP_TOKEN"},
+			},
+		},
+	}
+	profiles := map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{
+				"servers": []any{"remote-to-stdio"},
+				"overrides": map[string]any{
+					"remote-to-stdio": map[string]any{
+						"transport": "stdio",
+						"command":   "bridge-command",
+						"args":      []any{"--fallback"},
+					},
+				},
+			},
+			"codex": map[string]any{
+				"servers": []any{"stdio-to-remote"},
+				"overrides": map[string]any{
+					"stdio-to-remote": map[string]any{
+						"transport":         "streamable_http",
+						"url":               "https://example.test/mcp",
+						"bearerTokenEnvRef": "MCP_TOKEN",
+					},
+				},
+			},
+		},
+	}
+	compat := map[string]any{"legacy_enabled": false}
+	if errors := crossCheckMCP(servers, profiles, compat); len(errors) != 0 {
+		t.Fatalf("valid transport-switch overrides rejected: %v", errors)
+	}
+}
+
+func TestValidateMCPStreamableHTTPAntigravityBearerAllowedForMaterialization(t *testing.T) {
+	servers := map[string]any{
+		"servers": map[string]any{
+			"omni-bench": map[string]any{
+				"transport":         "streamable_http",
+				"url":               "http://127.0.0.1:28582/v1/omni_bench_mcp/omni-bench",
+				"bearerTokenEnvRef": "MCP_TOKEN",
+			},
+		},
+	}
+	profiles := map[string]any{
+		"agents": map[string]any{
+			"antigravity": map[string]any{
+				"servers":   []any{"omni-bench"},
+				"overrides": map[string]any{},
+			},
+		},
+	}
+	compat := map[string]any{"legacy_enabled": false}
+	errors := crossCheckMCP(servers, profiles, compat)
+	if len(errors) != 0 {
+		t.Fatalf("Antigravity bearer reference should be materialized by the renderer: %v", errors)
+	}
+}
+
 // ── legacy_enabled=false requires empty maps ─────────────────────────
 
 func TestValidateLegacyFalseRequiresEmptyMaps(t *testing.T) {
@@ -446,6 +844,64 @@ func TestValidateCommandsSchema_MissingTargetDir(t *testing.T) {
 	}
 }
 
+func TestValidateFilesSchema_ValidExecutable(t *testing.T) {
+	errs := validateFilesSchema(map[string]any{
+		"files": map[string]any{
+			"launcher": map[string]any{
+				"source": "launcher",
+				"target": "~/.local/bin/launcher",
+				"mode":   "0755",
+			},
+		},
+	})
+	if len(errs) != 0 {
+		t.Errorf("valid files config should pass, got: %v", errs)
+	}
+}
+
+func TestValidateFilesSchema_RequiresFieldsAndOctalMode(t *testing.T) {
+	errs := validateFilesSchema(map[string]any{
+		"files": map[string]any{
+			"missing": map[string]any{
+				"source": "launcher",
+			},
+			"bad-mode": map[string]any{
+				"source": "other",
+				"target": "~/.local/bin/other",
+				"mode":   "755",
+			},
+		},
+	})
+	joined := strings.Join(errs, " | ")
+	for _, want := range []string{"missing required key: target", "missing required key: mode", "four octal digits"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected error containing %q, got: %v", want, errs)
+		}
+	}
+}
+
+func TestValidateFilesSchema_RejectsUnsafeSource(t *testing.T) {
+	for name, source := range map[string]string{
+		"absolute":  "/tmp/launcher",
+		"traversal": "../launcher",
+	} {
+		t.Run(name, func(t *testing.T) {
+			errs := validateFilesSchema(map[string]any{
+				"files": map[string]any{
+					"launcher": map[string]any{
+						"source": source,
+						"target": "~/.local/bin/launcher",
+						"mode":   "0755",
+					},
+				},
+			})
+			if len(errs) == 0 {
+				t.Fatalf("unsafe source %q should fail", source)
+			}
+		})
+	}
+}
+
 func TestValidateIgnoreSchema_MissingPatternsAndAgents(t *testing.T) {
 	errs := validateIgnoreSchema(map[string]any{})
 	if len(errs) < 2 {
@@ -600,7 +1056,116 @@ func TestValidateConfig_DetectsIgnoreTargetEscapingHome(t *testing.T) {
 	}
 }
 
+func TestValidateConfig_DetectsFilesSourceAndTargetErrors(t *testing.T) {
+	tmp := t.TempDir()
+	mcpDir := filepath.Join(tmp, "mcp")
+	os.MkdirAll(mcpDir, 0o755)
+	writeMCPFiles(t, mcpDir)
+
+	filesDir := filepath.Join(tmp, "files")
+	os.MkdirAll(filesDir, 0o755)
+	writeJSON(t, filepath.Join(filesDir, "config.json"), map[string]any{
+		"files": map[string]any{
+			"launcher": map[string]any{
+				"source": "missing-launcher",
+				"target": "/tmp/launcher",
+				"mode":   "0755",
+			},
+		},
+	})
+
+	ok, errs := ValidateConfig(tmp)
+	if ok {
+		t.Fatal("missing source and escaping target should fail")
+	}
+	joined := strings.Join(errs, " | ")
+	for _, want := range []string{"source file not found", "target escapes home"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected error containing %q, got: %v", want, errs)
+		}
+	}
+}
+
+func TestValidateConfig_DetectsDuplicateFilesTarget(t *testing.T) {
+	tmp := t.TempDir()
+	mcpDir := filepath.Join(tmp, "mcp")
+	os.MkdirAll(mcpDir, 0o755)
+	writeMCPFiles(t, mcpDir)
+
+	filesDir := filepath.Join(tmp, "files")
+	os.MkdirAll(filesDir, 0o755)
+	writeText(t, filepath.Join(filesDir, "one"), "one")
+	writeText(t, filepath.Join(filesDir, "two"), "two")
+	writeJSON(t, filepath.Join(filesDir, "config.json"), map[string]any{
+		"files": map[string]any{
+			"one": map[string]any{
+				"source": "one",
+				"target": "~/.local/bin/shared-launcher",
+				"mode":   "0755",
+			},
+			"two": map[string]any{
+				"source": "two",
+				"target": "~/.local/bin/shared-launcher",
+				"mode":   "0755",
+			},
+		},
+	})
+
+	ok, errs := ValidateConfig(tmp)
+	if ok {
+		t.Fatal("duplicate files target should fail")
+	}
+	if joined := strings.Join(errs, " | "); !strings.Contains(joined, "duplicate target") {
+		t.Errorf("expected duplicate target error, got: %v", errs)
+	}
+}
+
 // ── Duplicate target detection ────────────────────────────────────────
+
+func TestValidateConfig_DetectsFilesTargetThroughSymlinkedAncestor(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	if err := os.Symlink(outside, filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	configDir := t.TempDir()
+	mcpDir := filepath.Join(configDir, "mcp")
+	if err := os.MkdirAll(mcpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeMCPFiles(t, mcpDir)
+
+	filesDir := filepath.Join(configDir, "files")
+	if err := os.MkdirAll(filesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, filepath.Join(filesDir, "launcher"), "#!/bin/sh\n")
+	writeJSON(t, filepath.Join(filesDir, "config.json"), map[string]any{
+		"files": map[string]any{
+			"launcher": map[string]any{
+				"source": "launcher",
+				"target": filepath.Join(home, "link", "missing", "child", "launcher"),
+				"mode":   "0755",
+			},
+		},
+	})
+
+	ok, errs := ValidateConfig(configDir)
+	if ok {
+		t.Fatal("target below a symlinked ancestor escaping home should fail")
+	}
+	if joined := strings.Join(errs, " | "); !strings.Contains(joined, "target escapes home") {
+		t.Fatalf("expected target escape error, got: %v", errs)
+	}
+}
 
 func TestValidateConfig_AllowsDuplicateRulesTargetWithSameCompose(t *testing.T) {
 	tmp := t.TempDir()

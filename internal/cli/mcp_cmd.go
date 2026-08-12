@@ -306,13 +306,13 @@ func newMCPRmCmd() *cobra.Command {
 func newMCPCheckCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "Preflight check: validate commands and env references",
+		Short: "Check MCP commands, env references, and configured runtime health",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			configDir, _ := cmd.Flags().GetString("config-dir")
 			secretsDir, _ := cmd.Flags().GetString("secrets-dir")
 			output, _ := cmd.Flags().GetString("output")
 
-			data, err := mcpreg.MCPCheck(configDir, secretsDir)
+			data, err := runMCPCheck(configDir, secretsDir)
 			if err != nil {
 				fmt.Println(red("mcp check failed") + ": " + err.Error())
 				os.Exit(1)
@@ -336,35 +336,11 @@ func newMCPCheckCmd() *cobra.Command {
 }
 
 func printMCPCheckTable(data map[string]any) {
-	headers := []string{"Server", "Command", "Cmd OK", "Missing Env"}
-	var rows [][]string
-
-	serversList, _ := data["servers"].([]any)
-	for _, srv := range serversList {
-		row, _ := srv.(map[string]any)
-		if row == nil {
-			continue
-		}
-
-		cmdOK := "no"
-		if ok, _ := row["command_ok"].(bool); ok {
-			cmdOK = "yes"
-		}
-
-		var missing []string
-		if m, ok := row["envRef_missing"].([]any); ok {
-			for _, v := range m {
-				missing = append(missing, fmt.Sprint(v))
-			}
-		}
-
-		rows = append(rows, []string{
-			fmt.Sprint(row["name"]),
-			fmt.Sprint(row["command"]),
-			cmdOK,
-			joinStrings(missing, ", "),
-		})
+	headers := []string{
+		"Server", "Command", "Cmd OK", "Missing Env",
+		"Enabled", "Runtime", "Tools", "Duration", "Error",
 	}
+	rows := mcpCheckTableRows(data)
 	PrintTable("MCP Check", headers, rows)
 
 	allOK, _ := data["all_ok"].(bool)
@@ -373,6 +349,48 @@ func printMCPCheckTable(data map[string]any) {
 	} else {
 		fmt.Println(red("Some checks failed"))
 	}
+}
+
+func mcpCheckTableRows(data map[string]any) [][]string {
+	var rows [][]string
+	for _, row := range mcpCheckRows(data) {
+		cmdOK := "no"
+		if row["command_ok"] == true {
+			cmdOK = "yes"
+		}
+		if fmt.Sprint(row["healthcheck_type"]) == "mcp_http" {
+			cmdOK = "-"
+		}
+		enabled := "no"
+		if row["enabled"] == true {
+			enabled = "yes"
+		}
+
+		status := fmt.Sprint(row["healthcheck_status"])
+		tools := "-"
+		duration := "-"
+		errorDetail := ""
+		if status == "passed" {
+			tools = fmt.Sprint(row["healthcheck_tool_count"])
+			duration = fmt.Sprint(row["healthcheck_duration_ms"]) + "ms"
+		} else if status == "failed" {
+			duration = fmt.Sprint(row["healthcheck_duration_ms"]) + "ms"
+			errorDetail = fmt.Sprint(row["healthcheck_error"])
+		}
+
+		rows = append(rows, []string{
+			fmt.Sprint(row["name"]),
+			fmt.Sprint(row["command"]),
+			cmdOK,
+			joinStrings(missingEnvKeys(row), ", "),
+			enabled,
+			status,
+			tools,
+			duration,
+			errorDetail,
+		})
+	}
+	return rows
 }
 
 func joinStrings(s []string, sep string) string {

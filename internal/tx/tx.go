@@ -100,23 +100,18 @@ func ExpandUser(path string) string {
 	return path
 }
 
-// IsUnderHome validates that a resolved path is under $HOME.
-// It resolves symlinks on both home and the target path for proper comparison.
+// IsUnderHome validates that a path is under $HOME after resolving symlinks.
+// For paths that do not exist yet, it resolves the nearest existing ancestor
+// before appending the missing suffix. This prevents a symlinked ancestor from
+// escaping $HOME when multiple target directories are still absent.
 func IsUnderHome(path string) error {
-	home := HomeDir()
-	homeResolved, err := filepath.EvalSymlinks(home)
+	homeResolved, err := resolveFromExistingAncestor(HomeDir())
 	if err != nil {
-		homeResolved = home
+		return fmt.Errorf("resolve home directory: %w", err)
 	}
-	// Resolve the path; if it doesn't exist yet, resolve the parent
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := resolveFromExistingAncestor(path)
 	if err != nil {
-		// Path may not exist yet -- resolve parent
-		parentResolved, perr := filepath.EvalSymlinks(filepath.Dir(path))
-		if perr != nil {
-			parentResolved = filepath.Dir(path)
-		}
-		resolved = filepath.Join(parentResolved, filepath.Base(path))
+		return fmt.Errorf("resolve path %s: %w", path, err)
 	}
 	resolved = filepath.Clean(resolved)
 	homeResolved = filepath.Clean(homeResolved)
@@ -127,6 +122,41 @@ func IsUnderHome(path string) error {
 		return nil
 	}
 	return fmt.Errorf("path escapes home directory: %s (resolved: %s)", path, resolved)
+}
+
+// resolveFromExistingAncestor resolves symlinks even when the final path does
+// not exist by walking upward to the nearest existing ancestor first.
+func resolveFromExistingAncestor(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+
+	ancestor := filepath.Clean(abs)
+	var missing []string
+	for {
+		if _, err := os.Lstat(ancestor); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return "", fmt.Errorf("no existing ancestor for %s", path)
+		}
+		missing = append(missing, filepath.Base(ancestor))
+		ancestor = parent
+	}
+
+	resolved, err := filepath.EvalSymlinks(ancestor)
+	if err != nil {
+		return "", err
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		resolved = filepath.Join(resolved, missing[i])
+	}
+	return filepath.Clean(resolved), nil
 }
 
 // RejectSymlink checks if path is a symlink and returns an error if so.
@@ -322,6 +352,65 @@ func copyFile(src, dst string) error {
 // CopyFile is the exported version of copyFile.
 func CopyFile(src, dst string) error {
 	return copyFile(src, dst)
+}
+
+// CopyFileAtomicMode copies src to dst via a temporary file in dst's directory,
+// applies the requested permission bits, and atomically replaces dst.
+func CopyFileAtomicMode(src, dst string, mode os.FileMode) error {
+	if err := RejectSymlink(src); err != nil {
+		return err
+	}
+	if err := RejectSymlink(dst); err != nil {
+		return err
+	}
+	if err := EnsureParent(dst); err != nil {
+		return err
+	}
+
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("source is not a regular file: %s", src)
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	keepTemp := true
+	defer func() {
+		if keepTemp {
+			tmp.Close()
+			os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, in); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(mode.Perm()); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	keepTemp = false
+	return nil
 }
 
 // ── Lock ─────────────────────────────────────────────────────────────

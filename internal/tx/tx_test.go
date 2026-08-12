@@ -264,6 +264,42 @@ func TestIsUnderHome_RejectsEscape(t *testing.T) {
 	}
 }
 
+func TestIsUnderHome_RejectsSymlinkedAncestorEscapeWithMissingChild(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(link, "missing", "child", "launcher")
+	if err := IsUnderHome(target); err == nil {
+		t.Fatal("path below a symlinked ancestor escaping home should fail")
+	} else if !strings.Contains(err.Error(), "escapes home") {
+		t.Fatalf("error should mention home escape, got: %v", err)
+	}
+}
+
+func TestIsUnderHome_AllowsMissingChildrenBelowHome(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	target := filepath.Join(home, "missing", "child", "launcher")
+	if err := IsUnderHome(target); err != nil {
+		t.Fatalf("missing children below home should pass: %v", err)
+	}
+}
+
 // ── Normalize ────────────────────────────────────────────────────────
 
 func TestNormalize_IdenticalInput(t *testing.T) {
@@ -355,7 +391,7 @@ func TestWriteJSONAtomic_Roundtrip(t *testing.T) {
 	path := filepath.Join(tmp, "sub", "data.json")
 
 	original := map[string]any{
-		"name": "test",
+		"name":  "test",
 		"count": float64(42),
 	}
 
@@ -391,6 +427,62 @@ func TestWriteTextAtomic_CreatesParent(t *testing.T) {
 	}
 	if string(data) != "hello world" {
 		t.Errorf("content = %q, want 'hello world'", string(data))
+	}
+}
+
+func TestCopyFileAtomicMode_ReplacesContentAndSetsMode(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "source")
+	dst := filepath.Join(tmp, "bin", "launcher")
+
+	if err := os.WriteFile(src, []byte("new content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("old content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CopyFileAtomicMode(src, dst, 0o755); err != nil {
+		t.Fatalf("CopyFileAtomicMode failed: %v", err)
+	}
+
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "new content" {
+		t.Errorf("content = %q, want %q", data, "new content")
+	}
+	info, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Errorf("mode = %04o, want 0755", got)
+	}
+}
+
+func TestCopyFileAtomicMode_RejectsSymlinkTarget(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "source")
+	realTarget := filepath.Join(tmp, "real-target")
+	linkTarget := filepath.Join(tmp, "link-target")
+
+	if err := os.WriteFile(src, []byte("new content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realTarget, []byte("old content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTarget, linkTarget); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CopyFileAtomicMode(src, linkTarget, 0o755); err == nil {
+		t.Fatal("expected symlink target to be rejected")
 	}
 }
 

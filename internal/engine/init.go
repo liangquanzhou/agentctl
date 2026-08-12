@@ -70,6 +70,7 @@ func Init(cfg InitConfig) (*InitResult, error) {
 		filepath.Join(cfg.ConfigDir, "rules"),
 		filepath.Join(cfg.ConfigDir, "hooks"),
 		filepath.Join(cfg.ConfigDir, "commands"),
+		filepath.Join(cfg.ConfigDir, "files"),
 		filepath.Join(cfg.ConfigDir, "agents"),
 		filepath.Join(cfg.ConfigDir, "skills"),
 		filepath.Join(cfg.ConfigDir, "secrets"),
@@ -86,7 +87,11 @@ func Init(cfg InitConfig) (*InitResult, error) {
 		"schema_version": "1.0.0",
 		"generated_at":   now,
 		"managed_by":     "agentctl",
-		"servers":        map[string]any{},
+		"policies": map[string]any{
+			"forbid_authorization_headers_in_args": true,
+			"forbid_envref_in_args":                true,
+		},
+		"servers": map[string]any{},
 	}
 
 	// mcp/profiles.json
@@ -157,6 +162,14 @@ func Init(cfg InitConfig) (*InitResult, error) {
 		"generated_at":   now,
 		"managed_by":     "agentctl",
 		"agents":         commandsAgents,
+	}
+
+	// files/config.json
+	files[filepath.Join(cfg.ConfigDir, "files", "config.json")] = map[string]any{
+		"schema_version": "1.0.0",
+		"generated_at":   now,
+		"managed_by":     "agentctl",
+		"files":          map[string]any{},
 	}
 
 	// skills/config.json

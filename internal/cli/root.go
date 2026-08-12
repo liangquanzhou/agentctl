@@ -9,7 +9,6 @@ import (
 	"agentctl/internal/agents"
 	"agentctl/internal/content"
 	"agentctl/internal/engine"
-	"agentctl/internal/mcpreg"
 	"agentctl/internal/skills"
 	"agentctl/internal/validate"
 
@@ -44,7 +43,7 @@ func NewRootCmd(version string) *cobra.Command {
 	root.AddCommand(newAgentsCmd())
 	root.AddCommand(newContentCmd())
 
-	for _, typeName := range []string{"rules", "hooks", "commands", "ignore"} {
+	for _, typeName := range []string{"rules", "hooks", "commands", "files", "ignore"} {
 		root.AddCommand(newContentTypeCmd(typeName))
 	}
 
@@ -79,7 +78,7 @@ func newValidateCmd() *cobra.Command {
 func newApplyAllCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
-		Short: "Apply all: MCP + rules + hooks + commands + ignore + skills",
+		Short: "Apply all: MCP + rules + hooks + commands + files + ignore + skills",
 		RunE:  runApplyAll,
 	}
 	cmd.Flags().Bool("break-glass", false, "Emergency override")
@@ -149,6 +148,20 @@ func runApplyAll(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("%s actions=%v\n", green("skills sync"), skillsData["actions"])
 
+	// 4. MCP runtime health gate. This runs after every apply plane so a
+	// successfully distributed but non-starting MCP server cannot be reported
+	// as fully applied.
+	checkResult, checkErr := runMCPCheck(configDir, secretsDir)
+	runtimeHealth := summarizeMCPRuntimeHealth(checkResult, checkErr)
+	printMCPRuntimeHealth(runtimeHealth)
+	if mcpRuntimeUnhealthy(runtimeHealth) {
+		runtimeErrs := mcpRuntimeFailureMessages(runtimeHealth)
+		if !bestEffort {
+			os.Exit(1)
+		}
+		errs = append(errs, runtimeErrs...)
+	}
+
 	if len(errs) > 0 {
 		fmt.Printf("\n%s apply finished with %d error(s):\n", red("FAIL"), len(errs))
 		for _, e := range errs {
@@ -195,6 +208,9 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 	} else {
 		hasDrift = true
 	}
+	checkResult, checkErr := runMCPCheck(configDir, secretsDir)
+	runtimeHealth := summarizeMCPRuntimeHealth(checkResult, checkErr)
+	runtimeUnhealthy := mcpRuntimeUnhealthy(runtimeHealth)
 
 	// 2. Content
 	contentData, contentErr := content.ContentPlan(configDir, content.PlanOpts{})
@@ -222,13 +238,17 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 
 	if output == "json" {
 		result := map[string]any{
-			"mcp":     map[string]any{"drift": mcpDrift, "error": errStr(mcpErr)},
+			"mcp": map[string]any{
+				"drift":  mcpDrift,
+				"error":  errStr(mcpErr),
+				"health": runtimeHealth.toMap(),
+			},
 			"content": map[string]any{"drift": contentDrift, "error": errStr(contentErr)},
 			"skills":  map[string]any{"drift": skillsDrift},
-			"healthy": !hasDrift,
+			"healthy": !hasDrift && !runtimeUnhealthy,
 		}
 		PrintJSON(result)
-		if hasDrift {
+		if hasDrift || runtimeUnhealthy {
 			os.Exit(1)
 		}
 		return nil
@@ -244,8 +264,9 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 			fmt.Printf("%s: %d agent(s)\n", yellow("MCP drift"), mcpDrift)
 		}
 	}
+	printMCPRuntimeHealth(runtimeHealth)
 
-	fmt.Println(bold("\n── Content (rules/hooks/commands/ignore) ──"))
+	fmt.Println(bold("\n── Content (rules/hooks/commands/files/ignore) ──"))
 	if contentErr != nil {
 		fmt.Println(red("content status failed") + ": " + contentErr.Error())
 	} else {
@@ -264,6 +285,11 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 
 	if hasDrift {
 		fmt.Println("\n" + yellow("Drift detected") + " — run `agentctl apply` to fix")
+	}
+	if runtimeUnhealthy {
+		fmt.Println("\n" + red("MCP runtime unhealthy") + " — inspect the failed runtime health checks")
+	}
+	if hasDrift || runtimeUnhealthy {
 		os.Exit(1)
 	}
 	fmt.Println("\n" + green("Healthy") + ": no drift across all subsystems")
@@ -414,26 +440,22 @@ func newDoctorCmd() *cobra.Command {
 
 			// ── 3. MCP preflight ──
 			fmt.Println(bold("\n── MCP Preflight ──"))
-			checkResult, checkErr := mcpreg.MCPCheck(configDir, secretsDir)
+			checkResult, checkErr := runMCPCheck(configDir, secretsDir)
 			if checkErr != nil {
 				fmt.Println(red("FAIL") + " " + checkErr.Error())
 				hasError = true
 			} else {
-				passed := 0
-				failed := 0
-				if servers, ok := checkResult["servers"].(map[string]any); ok {
-					for name, v := range servers {
-						if srv, ok := v.(map[string]any); ok {
-							if srv["ok"] == true {
-								passed++
-							} else {
-								failed++
-								if errMsg, ok := srv["error"].(string); ok {
-									warnings = append(warnings, "mcp "+name+": "+errMsg)
-								}
-							}
-						}
+				rows, passed, failed := summarizeMCPPreflight(checkResult)
+				for _, row := range rows {
+					status := green("OK")
+					detail := ""
+					if !row.OK {
+						status = red("FAIL")
+						detail = " " + row.FailureDetail
+						warnings = append(warnings, "mcp "+row.Name+": "+row.FailureDetail)
 					}
+					fmt.Printf("  %s %-24s health=%s%s\n",
+						status, row.Name, row.HealthcheckStatus, detail)
 				}
 				if failed == 0 {
 					fmt.Printf(green("OK")+" all %d servers passed preflight\n", passed)

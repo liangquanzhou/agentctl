@@ -23,7 +23,7 @@ func TestInit_CreatesExpectedStructure(t *testing.T) {
 
 	// Check directories were created
 	expectedDirs := []string{
-		"mcp", "rules", "hooks", "commands", "agents", "skills", "secrets",
+		"mcp", "rules", "hooks", "commands", "files", "agents", "skills", "secrets",
 		filepath.Join("state", "runs"),
 		filepath.Join("state", "snapshots"),
 		filepath.Join("state", "locks"),
@@ -49,6 +49,7 @@ func TestInit_CreatesExpectedStructure(t *testing.T) {
 		filepath.Join("rules", "shared.md"),
 		filepath.Join("hooks", "config.json"),
 		filepath.Join("commands", "config.json"),
+		filepath.Join("files", "config.json"),
 		filepath.Join("skills", "config.json"),
 	}
 	for _, file := range expectedFiles {
@@ -91,6 +92,7 @@ func TestInit_GeneratesValidConfig(t *testing.T) {
 		filepath.Join("rules", "config.json"),
 		filepath.Join("hooks", "config.json"),
 		filepath.Join("commands", "config.json"),
+		filepath.Join("files", "config.json"),
 		filepath.Join("skills", "config.json"),
 	}
 

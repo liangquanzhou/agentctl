@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ func fixturesDir() string {
 func TestBuiltinsContainAllAgents(t *testing.T) {
 	builtins := builtinAgents()
 
-	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn", "smartwork"}
+	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "smartwork"}
 	for _, name := range expected {
 		if _, ok := builtins[name]; !ok {
 			t.Errorf("builtinAgents() missing expected agent %q", name)
@@ -106,7 +107,7 @@ func TestLoadAgentRegistry_NonOverriddenBuiltinsPreserved(t *testing.T) {
 
 	// Non-overridden builtins should remain unchanged.
 	builtins := builtinAgents()
-	for _, name := range []string{"claude-code", "claude-desktop", "claude-3p", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn", "smartwork"} {
+	for _, name := range []string{"claude-code", "claude-desktop", "claude-3p", "gemini-cli", "antigravity", "opencode", "openclaw", "smartwork"} {
 		got, ok := registry[name]
 		if !ok {
 			t.Errorf("registry missing builtin %q", name)
@@ -251,6 +252,14 @@ func TestBuildSkillsTargets_UsesAliasAsKey(t *testing.T) {
 			t.Errorf("BuildSkillsTargets[%q] is empty", key)
 		}
 	}
+	if _, ok := targets["trae-cn"]; ok {
+		t.Error("BuildSkillsTargets must not include removed Trae CN support")
+	}
+	for _, dir := range targets {
+		if strings.Contains(strings.ToLower(dir), "trae-cn") {
+			t.Errorf("BuildSkillsTargets retained Trae CN path %q", dir)
+		}
+	}
 }
 
 func TestBuildDisplayOrder_Sorted(t *testing.T) {
@@ -261,8 +270,8 @@ func TestBuildDisplayOrder_Sorted(t *testing.T) {
 		t.Fatalf("BuildDisplayOrder returned %d items, want %d", len(order), len(registry))
 	}
 
-	// Builtins have display_order 1..10, so expected order:
-	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "trae-cn", "smartwork"}
+	// Builtins preserve their relative display order.
+	expected := []string{"claude-code", "claude-desktop", "claude-3p", "codex", "gemini-cli", "antigravity", "opencode", "openclaw", "smartwork"}
 	for i, name := range expected {
 		if order[i] != name {
 			t.Errorf("BuildDisplayOrder[%d] = %q, want %q", i, order[i], name)
@@ -395,6 +404,9 @@ func TestDisabledNames_IncludesAliases(t *testing.T) {
 func TestProbeAll_ReportsEnabled(t *testing.T) {
 	registry := LoadAgentRegistry(fixturesDir())
 	for _, ps := range ProbeAll(registry) {
+		if ps.Name == "trae-cn" {
+			t.Error("ProbeAll must not include removed Trae CN support")
+		}
 		if ps.Name == "ghost" && ps.Enabled {
 			t.Error("ghost probe should report Enabled=false")
 		}

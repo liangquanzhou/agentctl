@@ -29,19 +29,7 @@ func resolvePath(target string) (string, error) {
 	if err := tx.RejectSymlink(resolved); err != nil {
 		return "", err
 	}
-	// EvalSymlinks on both paths for proper comparison
-	home := tx.HomeDir()
-	resolvedHome, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		resolvedHome = home
-	}
-	resolvedTarget, err := filepath.EvalSymlinks(filepath.Dir(resolved))
-	if err != nil {
-		// Parent dir may not exist yet — fall back to lexical check
-		resolvedTarget = filepath.Dir(resolved)
-	}
-	resolvedClean := filepath.Join(resolvedTarget, filepath.Base(resolved))
-	if !strings.HasPrefix(resolvedClean, resolvedHome+string(filepath.Separator)) && resolvedClean != resolvedHome {
+	if err := tx.IsUnderHome(resolved); err != nil {
 		return "", fmt.Errorf("target path escapes home: %s", target)
 	}
 	return resolved, nil

@@ -167,6 +167,32 @@ func mergeMap(dst, src map[string]any) {
 	}
 }
 
+func mcpTransport(spec map[string]any) string {
+	transport := tx.GetString(spec, "transport", "stdio")
+	if transport == "" {
+		return "stdio"
+	}
+	return transport
+}
+
+func clearMutuallyExclusiveTransportFields(spec, override map[string]any) {
+	overrideTransport, explicitlySet := override["transport"].(string)
+	if !explicitlySet || overrideTransport == mcpTransport(spec) {
+		return
+	}
+
+	switch overrideTransport {
+	case "stdio":
+		for _, field := range []string{"url", "headers", "bearerTokenEnvRef"} {
+			delete(spec, field)
+		}
+	case "streamable_http":
+		for _, field := range []string{"command", "args", "env", "envRef"} {
+			delete(spec, field)
+		}
+	}
+}
+
 func resolvedServerSpec(agent, serverName string, registry map[string]map[string]any) map[string]any {
 	serversFile := tx.GetMap(registry["servers.json"], "servers")
 	base := tx.GetMap(serversFile, serverName)
@@ -178,6 +204,7 @@ func resolvedServerSpec(agent, serverName string, registry map[string]map[string
 	overrideMap := agentServerOverrides(agent, registry)
 	override := tx.GetMap(overrideMap, serverName)
 	if override != nil {
+		clearMutuallyExclusiveTransportFields(spec, override)
 		mergeMap(spec, override)
 	}
 	return spec
@@ -231,6 +258,92 @@ func expandArgsEnv(args []any, env map[string]string) []any {
 	return out
 }
 
+func streamableHTTPHeaders(serverSpec map[string]any) map[string]string {
+	out := make(map[string]string)
+	switch headers := serverSpec["headers"].(type) {
+	case map[string]any:
+		for key, value := range headers {
+			if text, ok := value.(string); ok {
+				out[key] = text
+			}
+		}
+	case map[string]string:
+		for key, value := range headers {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+func addBearerPlaceholder(headers map[string]string, envRef, format string) {
+	if envRef == "" {
+		return
+	}
+	headers["Authorization"] = fmt.Sprintf(format, envRef)
+}
+
+func addStartupTimeout(entry, serverSpec map[string]any) {
+	timeout, ok := serverSpec["startup_timeout_sec"]
+	if !ok {
+		return
+	}
+	if number, ok := timeout.(float64); ok && number == float64(int64(number)) {
+		timeout = int64(number)
+	}
+	entry["startup_timeout_sec"] = timeout
+}
+
+func buildDesiredStreamableHTTP(agent string, serverSpec map[string]any, envValues map[string]string) map[string]any {
+	serverURL := tx.GetString(serverSpec, "url", "")
+	bearerEnvRef := tx.GetString(serverSpec, "bearerTokenEnvRef", "")
+	headers := streamableHTTPHeaders(serverSpec)
+	entry := make(map[string]any)
+
+	switch agent {
+	case "claude-code", "claude-desktop", "claude-3p":
+		addBearerPlaceholder(headers, bearerEnvRef, "Bearer ${%s}")
+		entry["type"] = "http"
+		entry["url"] = serverURL
+		if len(headers) > 0 {
+			entry["headers"] = headers
+		}
+	case "codex", "smartwork":
+		entry["url"] = serverURL
+		if bearerEnvRef != "" {
+			entry["bearer_token_env_var"] = bearerEnvRef
+		}
+		if len(headers) > 0 {
+			entry["http_headers"] = headers
+		}
+		addStartupTimeout(entry, serverSpec)
+	case "kimi-code":
+		entry["url"] = serverURL
+		if bearerEnvRef != "" {
+			entry["bearerTokenEnvVar"] = bearerEnvRef
+		}
+		if len(headers) > 0 {
+			entry["headers"] = headers
+		}
+	case "antigravity":
+		entry["serverUrl"] = serverURL
+		// Antigravity only supports literal remote header values. Resolve the
+		// bearer at render time so the registry keeps only the secret reference.
+		if bearerEnvRef != "" {
+			headers["Authorization"] = "Bearer " + envValues[bearerEnvRef]
+		}
+		if len(headers) > 0 {
+			entry["headers"] = headers
+		}
+	default:
+		entry["url"] = serverURL
+		if len(headers) > 0 {
+			entry["headers"] = headers
+		}
+	}
+
+	return entry
+}
+
 // ── Desired state builders ──────────────────────────────────────────
 
 // buildDesiredMCPServers builds the desired MCP config for standard agents
@@ -243,6 +356,10 @@ func buildDesiredMCPServers(agent string, registry map[string]map[string]any, en
 		if spec == nil {
 			continue
 		}
+		if tx.GetString(spec, "transport", "stdio") == "streamable_http" {
+			desired[serverName] = buildDesiredStreamableHTTP(agent, spec, envValues)
+			continue
+		}
 		env := serverEnv(spec, envValues)
 		entry := map[string]any{
 			"command": tx.GetString(spec, "command", ""),
@@ -250,12 +367,7 @@ func buildDesiredMCPServers(agent string, registry map[string]map[string]any, en
 			"env":     env,
 		}
 		if agent == "codex" {
-			if timeout, ok := spec["startup_timeout_sec"]; ok {
-				if f, ok := timeout.(float64); ok && f == float64(int64(f)) {
-					timeout = int64(f)
-				}
-				entry["startup_timeout_sec"] = timeout
-			}
+			addStartupTimeout(entry, spec)
 		}
 		desired[serverName] = entry
 	}
@@ -270,6 +382,18 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 	for _, serverName := range agentServerList(agent, registry) {
 		spec := resolvedServerSpec(agent, serverName, registry)
 		if spec == nil {
+			continue
+		}
+		if tx.GetString(spec, "transport", "stdio") == "streamable_http" {
+			remote := buildDesiredStreamableHTTP(agent, spec, envValues)
+			remote["type"] = "remote"
+			remote["enabled"] = true
+			if bearerEnvRef := tx.GetString(spec, "bearerTokenEnvRef", ""); bearerEnvRef != "" {
+				headers := streamableHTTPHeaders(spec)
+				addBearerPlaceholder(headers, bearerEnvRef, "Bearer {env:%s}")
+				remote["headers"] = headers
+			}
+			desired[serverName] = remote
 			continue
 		}
 
@@ -470,6 +594,56 @@ type PlanAgent struct {
 	FullCurrent  map[string]any `json:"-"` // full document, not serialized to JSON
 }
 
+func redactPlanValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			if strings.EqualFold(strings.TrimSpace(key), "authorization") {
+				out[key] = "<redacted>"
+				continue
+			}
+			out[key] = redactPlanValue(item)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for key, item := range typed {
+			if strings.EqualFold(strings.TrimSpace(key), "authorization") {
+				out[key] = "<redacted>"
+				continue
+			}
+			out[key] = item
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = redactPlanValue(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func validateAntigravityBearerSecrets(registry map[string]map[string]any, envValues map[string]string) error {
+	for _, serverName := range agentServerList("antigravity", registry) {
+		spec := resolvedServerSpec("antigravity", serverName, registry)
+		if spec == nil || mcpTransport(spec) != "streamable_http" {
+			continue
+		}
+		bearerRef := tx.GetString(spec, "bearerTokenEnvRef", "")
+		if bearerRef == "" {
+			continue
+		}
+		if value, ok := envValues[bearerRef]; !ok || value == "" {
+			return fmt.Errorf("Antigravity bearer secret is unavailable")
+		}
+	}
+	return nil
+}
+
 // planInternal computes the desired vs current diff for all agents.
 func planInternal(configDir, secretsDir string) (*PlanResult, error) {
 	ok, errors := validate.ValidateConfig(configDir)
@@ -482,6 +656,9 @@ func planInternal(configDir, secretsDir string) (*PlanResult, error) {
 		return nil, err
 	}
 	envValues := loadEnvValues(secretsDir)
+	if err := validateAntigravityBearerSecrets(registry, envValues); err != nil {
+		return nil, err
+	}
 
 	profilesAgents := tx.GetMap(registry["profiles.json"], "agents")
 	compat := registry["compat.json"]
@@ -565,7 +742,7 @@ func (pr *PlanResult) ToMap() map[string]any {
 			"changed":       a.Changed,
 			"current_count": a.CurrentCount,
 			"desired_count": a.DesiredCount,
-			"desired":       a.Desired,
+			"desired":       redactPlanValue(a.Desired),
 		})
 	}
 	return map[string]any{

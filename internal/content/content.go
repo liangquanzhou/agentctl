@@ -1,9 +1,10 @@
-// Package content implements the Content Plane: rules, hooks, commands, and
-// ignore distribution with snapshot-based rollback.
+// Package content implements the Content Plane: rules, hooks, commands, files,
+// and ignore distribution with snapshot-based rollback.
 //
 // It composes rule source files into per-agent target files (e.g. CLAUDE.md),
 // injects managed hooks into agent settings files, syncs command directories,
-// and writes ignore patterns — all transactionally via tx primitives.
+// copies explicitly managed files, and writes ignore patterns — all
+// transactionally via tx primitives.
 package content
 
 import (
@@ -32,7 +33,7 @@ func DefaultConfigDir() string {
 var disabledCache map[string]bool
 
 // agentDisabled reports whether a config "agents" key refers to a disabled
-// agent, so all content planes (rules/hooks/commands/ignore) skip its entries.
+// agent, so all agent-scoped content planes skip its entries.
 func agentDisabled(name string) bool {
 	if disabledCache == nil {
 		disabledCache = agentreg.DisabledNames(agentreg.LoadAgentRegistry(""))
@@ -51,7 +52,7 @@ func ResetDisabledAgentsCache() {
 type PlanOpts struct {
 	Scope      string // "global" (default) or "project"
 	ProjectDir string // required when Scope=="project"
-	TypeFilter string // "" (all), "rules", "hooks", "commands", "ignore"
+	TypeFilter string // "" (all), "rules", "hooks", "commands", "files", "ignore"
 }
 
 // ApplyOpts holds parameters for ContentApply.
@@ -60,7 +61,7 @@ type ApplyOpts struct {
 	Reason     string
 	Scope      string // "global" (default) or "project"
 	ProjectDir string // required when Scope=="project"
-	TypeFilter string // "" (all), "rules", "hooks", "commands", "ignore"
+	TypeFilter string // "" (all), "rules", "hooks", "commands", "files", "ignore"
 }
 
 // ── Valid type filters ───────────────────────────────────────────────
@@ -69,6 +70,7 @@ var validTypeFilters = map[string]bool{
 	"rules":    true,
 	"hooks":    true,
 	"commands": true,
+	"files":    true,
 	"ignore":   true,
 }
 
@@ -81,7 +83,7 @@ var validTypeFilters = map[string]bool{
 // and PlanOpts.ProjectDir supplies the root.
 //
 // PlanOpts.TypeFilter limits processing to a single content type: "rules",
-// "hooks", "commands", or "ignore".  Empty string processes all types.
+// "hooks", "commands", "files", or "ignore". Empty string processes all types.
 func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 	// Default scope
 	if opts.Scope == "" {
@@ -95,7 +97,7 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 
 	// Validate type filter
 	if opts.TypeFilter != "" && !validTypeFilters[opts.TypeFilter] {
-		valid := []string{"commands", "hooks", "ignore", "rules"}
+		valid := []string{"commands", "files", "hooks", "ignore", "rules"}
 		return nil, fmt.Errorf("invalid type_filter: %q (expected one of %v or empty)", opts.TypeFilter, valid)
 	}
 
@@ -320,6 +322,15 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 		}
 	}
 
+	// --- Explicitly managed files ---
+	if opts.TypeFilter == "" || opts.TypeFilter == "files" {
+		fileItems, err := managedFilesPlan(configDir)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, fileItems...)
+	}
+
 	// --- Ignore ---
 	if opts.TypeFilter == "" || opts.TypeFilter == "ignore" {
 		ignoreCfg, err := loadIgnoreConfig(configDir)
@@ -410,7 +421,7 @@ func ContentApply(configDir, stateDir string, opts ApplyOpts) (map[string]any, e
 
 	// Validate type filter
 	if opts.TypeFilter != "" && !validTypeFilters[opts.TypeFilter] {
-		valid := []string{"commands", "hooks", "ignore", "rules"}
+		valid := []string{"commands", "files", "hooks", "ignore", "rules"}
 		return nil, fmt.Errorf("invalid type_filter: %q (expected one of %v or empty)", opts.TypeFilter, valid)
 	}
 
@@ -513,6 +524,14 @@ func ContentApply(configDir, stateDir string, opts ApplyOpts) (map[string]any, e
 			commandsCfg = map[string]any{"agents": map[string]any{}}
 		}
 
+		if opts.TypeFilter == "" || opts.TypeFilter == "files" {
+			_, loadErr = loadFilesConfig(configDir)
+			if loadErr != nil {
+				applyErr = loadErr
+				return
+			}
+		}
+
 		if opts.TypeFilter == "" || opts.TypeFilter == "ignore" {
 			ignoreCfg, loadErr = loadIgnoreConfig(configDir)
 			if loadErr != nil {
@@ -587,6 +606,8 @@ func ContentApply(configDir, stateDir string, opts ApplyOpts) (map[string]any, e
 				writeErr = applyHookChange(hooksCfg, itemAgent, path)
 			case "commands":
 				writeErr = applyCommandChange(item, path)
+			case "files":
+				writeErr = applyManagedFileChange(item, path)
 			case "ignore":
 				writeErr = applyIgnoreChange(ignoreCfg, path)
 			default:
@@ -624,8 +645,7 @@ func ContentApply(configDir, stateDir string, opts ApplyOpts) (map[string]any, e
 			backupMeta = append(backupMeta, change)
 
 			// Also append to manifest
-			changedFiles, _ := manifest["changed_files"].([]any)
-			changedFiles = append(changedFiles, map[string]any{
+			manifestChange := map[string]any{
 				"agent":      itemAgent,
 				"type":       itemType,
 				"path":       path,
@@ -633,7 +653,16 @@ func ContentApply(configDir, stateDir string, opts ApplyOpts) (map[string]any, e
 				"snapshot":   nilIfEmpty(snapPath),
 				"pre_hash":   nilIfEmpty(preHash),
 				"post_hash":  postHash,
-			})
+			}
+			if itemType == "files" {
+				manifestChange["name"] = tx.GetString(item, "name", "")
+				manifestChange["pre_mode"] = nilIfEmpty(tx.GetString(item, "current_mode", ""))
+				if info, statErr := os.Stat(path); statErr == nil {
+					manifestChange["post_mode"] = fmt.Sprintf("%04o", info.Mode().Perm())
+				}
+			}
+			changedFiles, _ := manifest["changed_files"].([]any)
+			changedFiles = append(changedFiles, manifestChange)
 			manifest["changed_files"] = changedFiles
 		}
 

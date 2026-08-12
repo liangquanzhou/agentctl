@@ -1,6 +1,6 @@
 # agentctl
 
-A unified control plane for managing multiple AI coding agents. agentctl keeps MCP servers, rules, hooks, commands, ignore patterns, and skills in one place, then distributes them to Claude Code, Gemini CLI, Codex, and more — each in its native config format. Think `terraform apply`, but for your AI toolchain.
+A unified control plane for managing multiple AI coding agents. agentctl keeps MCP servers, rules, hooks, commands, managed files, ignore patterns, and skills in one place, then distributes them to Claude Code, Gemini CLI, Codex, and more — each in its native config format. Think `terraform apply`, but for your AI toolchain.
 
 [中文文档](README_zh.md)
 
@@ -28,7 +28,7 @@ agentctl validate
 # Preview what would change
 agentctl mcp plan
 
-# Apply all configurations (MCP + rules + hooks + commands + ignore + skills)
+# Apply all configurations (MCP + rules + hooks + commands + files + ignore + skills)
 agentctl apply
 
 # Check system status
@@ -45,9 +45,9 @@ agentctl status
 | `validate` | Validate configuration files |
 | `doctor` | Health check (secrets, dependencies) |
 | `rollback` | Rollback last apply |
-| `mcp list\|add\|rm\|plan\|apply\|status` | MCP server management |
+| `mcp list\|add\|rm\|plan\|apply\|status\|check` | MCP server management and runtime handshake checks |
 | `skills add\|search\|remove\|sync\|list\|status\|pull` | Skills management (download from any git host + sync) |
-| `rules\|hooks\|commands\|ignore` | Content management per type |
+| `rules\|hooks\|commands\|files\|ignore` | Content management per type |
 | `drift` | Check MCP configuration drift |
 | `reconcile` | Fix MCP drift |
 | `runs` | View apply history |
@@ -64,7 +64,6 @@ agentctl status
 | **Antigravity** | JSON | `~/.gemini/antigravity/mcp_config.json` |
 | **OpenCode** | JSON | `~/.config/opencode/opencode.json` |
 | **OpenClaw** | JSON (nested) | `~/.openclaw/openclaw.json` |
-| **Trae CN** | JSON | `~/Library/Application Support/Trae CN/User/mcp.json` |
 | **SmartWork** | TOML | `~/.SmartWork/config.toml` |
 
 Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
@@ -81,7 +80,6 @@ Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
 | **Antigravity** | ✅ | ✅ shared | ✅ shared | ❌ ² | ❌ ⁴ | ✅ |
 | **OpenCode** | ✅ | ✅ | ❌ ¹ | ✅ | ❌ ⁵ | ✅ |
 | **OpenClaw** | ✅ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ✅ |
-| **Trae CN** | ✅ | ❌ ⁷ | ❌ ⁷ | ❌ ⁷ | ❌ ⁷ | ✅ |
 | **SmartWork** | ✅ | ✅ | ✅ | ❌ ¹⁰ | ❌ ¹⁰ | ✅ |
 
 > **Notes:**
@@ -91,7 +89,6 @@ Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
 > 4. Gemini CLI `.geminiignore` is project-level only; [global support is unconfirmed](https://github.com/google-gemini/gemini-cli/issues/4925)
 > 5. OpenCode reuses `.gitignore` and has no dedicated ignore file
 > 6. OpenClaw currently supports MCP and Skills only; rules, hooks, commands, and ignore are not yet investigated
-> 7. Trae CN currently supports MCP and Skills only; rules, hooks, commands, and ignore support is not yet investigated
 > 8. Desktop/Cowork content features are managed through Claude's plugin system, not agentctl rules/hooks/commands/ignore targets
 > 9. Cowork 3P skills are deployed into Claude Desktop's local skills-plugin cache under `~/Library/Application Support/Claude-3p/local-agent-mode-sessions/skills-plugin/<org>/<account>/skills`
 > 10. SmartWork commands and ignore support is not yet investigated
@@ -108,23 +105,69 @@ Default config directory: `~/.config/agentctl/`
 ├── rules/            # Rule templates (CLAUDE.md, etc.)
 ├── hooks/            # Hook configurations
 ├── commands/         # Custom commands
+├── files/            # Explicit source-to-target file mappings
 ├── ignore/           # Ignore patterns
 ├── skills/           # Skill source files + sources.json (private registries)
 └── secrets/          # Encrypted secrets (age)
 ```
+
+### Native Remote MCP
+
+`mcp/servers.json` can declare a Streamable HTTP server directly.
+`bearerTokenEnvRef` stores only an environment variable name in the registry.
+Most agents receive a runtime environment reference rather than the token:
+
+```json
+{
+  "transport": "streamable_http",
+  "url": "https://mcp.example.com/mcp",
+  "headers": { "X-Tenant": "example" },
+  "bearerTokenEnvRef": "MCP_TOKEN",
+  "healthcheck": { "type": "mcp_http", "timeout_sec": 10 }
+}
+```
+
+Authenticated `http://` endpoints are limited to loopback; all other hosts must
+use HTTPS. `agentctl mcp check` runs
+`initialize → notifications/initialized → tools/list`. Antigravity cannot
+currently reference header environment variables, so agentctl resolves the
+secret only during apply and writes a literal Authorization header to its
+permission-0600 target config. Plan output redacts that value.
+
+### Managed Files
+
+`files/config.json` declares individual files to copy. Each `source` is relative
+to the `files/` directory; targets must be absolute (or `~/...`) and stay under
+the user's home directory.
+Both content SHA-256 and permission mode participate in drift detection.
+
+```json
+{
+  "schema_version": "1",
+  "files": {
+    "example-launcher": {
+      "source": "example-launcher",
+      "target": "~/.local/bin/example-launcher",
+      "mode": "0755"
+    }
+  }
+}
+```
+
+Use `agentctl files plan`, `agentctl files apply`, and `agentctl files status`.
 
 ### Disabling an Agent
 
 Set `enabled = false` in the agent's TOML override to take it out of management:
 
 ```toml
-# ~/.config/agentctl/agents/trae-cn.toml
+# ~/.config/agentctl/agents/example-agent.toml
 [agent]
-name = "trae-cn"
+name = "example-agent"
 enabled = false
 
 [mcp]
-path = "~/Library/Application Support/Trae CN/User/mcp.json"
+path = "~/.example-agent/mcp.json"
 ```
 
 A disabled agent is skipped by every distribution plane (MCP apply, rules /

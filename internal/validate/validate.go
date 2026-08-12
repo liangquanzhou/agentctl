@@ -4,8 +4,13 @@ package validate
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"agentctl/internal/agents"
@@ -14,6 +19,7 @@ import (
 
 // MCP schema files that must exist.
 var mcpFiles = []string{"servers.json", "profiles.json", "compat.json"}
+var mcpEnvNameRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // staleTargetConventions lists rules targets that the owning tool no longer
 // reads — composing them succeeds but the agent silently ignores the file
@@ -60,6 +66,7 @@ func ValidateConfig(configDir string) (bool, []string) {
 		{filepath.Join(configDir, "rules", "config.json"), "rules/config.json"},
 		{filepath.Join(configDir, "hooks", "config.json"), "hooks/config.json"},
 		{filepath.Join(configDir, "commands", "config.json"), "commands/config.json"},
+		{filepath.Join(configDir, "files", "config.json"), "files/config.json"},
 		{filepath.Join(configDir, "ignore.json"), "ignore.json"},
 	}
 	for _, cfg := range optionalConfigs {
@@ -209,6 +216,44 @@ func ValidateConfig(configDir string) (bool, []string) {
 		}
 	}
 
+	if filesCfg, ok := loaded["files/config.json"]; ok {
+		filesDir := filepath.Join(configDir, "files")
+		seenTargets := make(map[string]string)
+		for name, val := range tx.GetMap(filesCfg, "files") {
+			fileCfg, ok := val.(map[string]any)
+			if !ok {
+				continue
+			}
+
+			source := tx.GetString(fileCfg, "source", "")
+			resolvedSource, sourceErr := resolveManagedFileSourceForValidation(filesDir, source)
+			if sourceErr != nil {
+				errors = append(errors, fmt.Sprintf("files/config.json file '%s': %v", name, sourceErr))
+			}
+
+			target := tx.GetString(fileCfg, "target", "")
+			if target != "" && !filepath.IsAbs(tx.ExpandUser(target)) {
+				errors = append(errors, fmt.Sprintf("files/config.json file '%s': target must be absolute or start with ~", name))
+				continue
+			}
+			resolvedTarget := resolveForValidation(target)
+			if err := tx.IsUnderHome(resolvedTarget); err != nil {
+				errors = append(errors, fmt.Sprintf("files/config.json file '%s': target escapes home: %s", name, target))
+			}
+			if err := tx.RejectSymlink(resolvedTarget); err != nil {
+				errors = append(errors, fmt.Sprintf("files/config.json file '%s': %v", name, err))
+			}
+			if previous, exists := seenTargets[resolvedTarget]; exists {
+				errors = append(errors, fmt.Sprintf("files/config.json: duplicate target %s for '%s' and '%s'", target, previous, name))
+			} else {
+				seenTargets[resolvedTarget] = name
+			}
+			if sourceErr == nil && filepath.Clean(resolvedSource) == filepath.Clean(resolvedTarget) {
+				errors = append(errors, fmt.Sprintf("files/config.json file '%s': source and target must differ", name))
+			}
+		}
+	}
+
 	// M1: validate ignore targets are under $HOME
 	if ignoreCfg, ok := loaded["ignore.json"]; ok {
 		ignAgents := tx.GetMap(ignoreCfg, "agents")
@@ -263,6 +308,8 @@ func validateOptionalConfig(key string, data map[string]any) []string {
 		return validateHooksSchema(data)
 	case "commands/config.json":
 		return validateCommandsSchema(data)
+	case "files/config.json":
+		return validateFilesSchema(data)
 	case "ignore.json":
 		return validateIgnoreSchema(data)
 	}
@@ -362,6 +409,65 @@ func validateCommandsSchema(data map[string]any) []string {
 	return errs
 }
 
+func validateFilesSchema(data map[string]any) []string {
+	var errs []string
+	files, ok := data["files"]
+	if !ok {
+		return []string{"missing required key: files"}
+	}
+	filesMap, ok := files.(map[string]any)
+	if !ok {
+		return []string{"files must be an object"}
+	}
+	for name, val := range filesMap {
+		if strings.TrimSpace(name) == "" {
+			errs = append(errs, "file name cannot be empty")
+			continue
+		}
+		fileCfg, ok := val.(map[string]any)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("file '%s': expected object", name))
+			continue
+		}
+		for _, field := range []string{"source", "target", "mode"} {
+			value, exists := fileCfg[field]
+			if !exists {
+				errs = append(errs, fmt.Sprintf("file '%s': missing required key: %s", name, field))
+				continue
+			}
+			text, isString := value.(string)
+			if !isString {
+				errs = append(errs, fmt.Sprintf("file '%s': %s must be a string", name, field))
+				continue
+			}
+			if strings.TrimSpace(text) == "" {
+				errs = append(errs, fmt.Sprintf("file '%s': %s cannot be empty", name, field))
+			}
+		}
+
+		if source, ok := fileCfg["source"].(string); ok && source != "" {
+			if filepath.IsAbs(source) {
+				errs = append(errs, fmt.Sprintf("file '%s': source must be relative to files directory", name))
+			} else {
+				for _, part := range strings.Split(filepath.Clean(source), string(filepath.Separator)) {
+					if part == ".." {
+						errs = append(errs, fmt.Sprintf("file '%s': source path traversal", name))
+						break
+					}
+				}
+			}
+		}
+
+		if mode, ok := fileCfg["mode"].(string); ok && mode != "" {
+			parsed, err := strconv.ParseUint(mode, 8, 32)
+			if len(mode) != 4 || mode[0] != '0' || err != nil || parsed > 0o777 {
+				errs = append(errs, fmt.Sprintf("file '%s': mode must use four octal digits such as 0755", name))
+			}
+		}
+	}
+	return errs
+}
+
 func validateIgnoreSchema(data map[string]any) []string {
 	var errs []string
 	if _, ok := data["patterns"]; !ok {
@@ -415,6 +521,52 @@ func resolveForValidation(path string) string {
 	return abs
 }
 
+func resolveManagedFileSourceForValidation(filesDir, source string) (string, error) {
+	if filepath.IsAbs(source) {
+		return "", fmt.Errorf("source must be relative to files directory: %s", source)
+	}
+	for _, part := range strings.Split(filepath.Clean(source), string(filepath.Separator)) {
+		if part == ".." {
+			return "", fmt.Errorf("source path traversal: %s", source)
+		}
+	}
+
+	base, err := filepath.Abs(filesDir)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve files directory: %w", err)
+	}
+	path, err := filepath.Abs(filepath.Join(base, source))
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve source: %w", err)
+	}
+	if err := tx.RejectSymlink(path); err != nil {
+		return "", err
+	}
+
+	baseReal, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve files directory symlinks: %w", err)
+	}
+	pathReal, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("source file not found: %s", source)
+		}
+		return "", fmt.Errorf("cannot resolve source symlinks: %w", err)
+	}
+	if !strings.HasPrefix(pathReal, baseReal+string(filepath.Separator)) || pathReal == baseReal {
+		return "", fmt.Errorf("source escapes files directory: %s", source)
+	}
+	info, err := os.Stat(pathReal)
+	if err != nil {
+		return "", fmt.Errorf("cannot stat source: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("source is not a regular file: %s", source)
+	}
+	return pathReal, nil
+}
+
 func validateMCPSchema(filename string, data map[string]any) string {
 	// Check required meta fields
 	for _, field := range []string{"schema_version", "generated_at", "managed_by"} {
@@ -425,10 +577,28 @@ func validateMCPSchema(filename string, data map[string]any) string {
 
 	switch filename {
 	case "servers.json":
-		if servers, ok := data["servers"]; ok {
-			if _, ok := servers.(map[string]any); !ok {
+		if rawServers, ok := data["servers"]; ok {
+			servers, ok := rawServers.(map[string]any)
+			if !ok {
 				return "servers must be an object"
 			}
+			names := make([]string, 0, len(servers))
+			for name := range servers {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				spec, ok := servers[name].(map[string]any)
+				if !ok {
+					return fmt.Sprintf("server '%s' must be an object", name)
+				}
+				if specErr := validateMCPServerSpec("server '"+name+"'", spec); specErr != "" {
+					return specErr
+				}
+			}
+		}
+		if policyErr := validateMCPServerPolicies(data); policyErr != "" {
+			return policyErr
 		}
 	case "profiles.json":
 		if agents, ok := data["agents"]; ok {
@@ -445,6 +615,269 @@ func validateMCPSchema(filename string, data map[string]any) string {
 		}
 	}
 	return ""
+}
+
+func validateMCPServerSpec(context string, spec map[string]any) string {
+	transport := "stdio"
+	if rawTransport, exists := spec["transport"]; exists {
+		value, ok := rawTransport.(string)
+		if !ok || (value != "stdio" && value != "streamable_http") {
+			return context + ": transport must be stdio or streamable_http"
+		}
+		transport = value
+	}
+
+	if transport == "stdio" {
+		for _, field := range []string{"url", "headers", "bearerTokenEnvRef"} {
+			if _, exists := spec[field]; exists {
+				return fmt.Sprintf("%s: %s is only allowed for streamable_http servers", context, field)
+			}
+		}
+		return ""
+	}
+
+	rawURL, ok := spec["url"].(string)
+	parsedURL, parseErr := url.Parse(rawURL)
+	if !ok || strings.TrimSpace(rawURL) == "" || parseErr != nil ||
+		(parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" || parsedURL.User != nil {
+		return context + ": url must be an absolute HTTP(S) URL"
+	}
+
+	for _, field := range []string{"command", "args", "env", "envRef"} {
+		if _, exists := spec[field]; exists {
+			return fmt.Sprintf("%s: %s is not allowed for streamable_http servers", context, field)
+		}
+	}
+
+	if rawHeaders, exists := spec["headers"]; exists {
+		headers, ok := rawHeaders.(map[string]any)
+		if !ok {
+			return context + ": headers must contain string keys and values"
+		}
+		for name, rawValue := range headers {
+			if strings.TrimSpace(name) == "" {
+				return context + ": headers must contain string keys and values"
+			}
+			if _, ok := rawValue.(string); !ok {
+				return context + ": headers must contain string keys and values"
+			}
+			if strings.EqualFold(strings.TrimSpace(name), "authorization") {
+				return context + ": Authorization header is not allowed; use bearerTokenEnvRef"
+			}
+		}
+	}
+
+	hasBearerRef := false
+	if rawBearerRef, exists := spec["bearerTokenEnvRef"]; exists {
+		bearerRef, ok := rawBearerRef.(string)
+		if !ok || !mcpEnvNameRegex.MatchString(bearerRef) {
+			return context + ": bearerTokenEnvRef must be an environment variable name"
+		}
+		hasBearerRef = true
+	}
+	if hasBearerRef && parsedURL.Scheme == "http" && !isMCPLoopbackHost(parsedURL.Hostname()) {
+		return context + ": authenticated streamable_http requires HTTPS unless the host is loopback"
+	}
+
+	return ""
+}
+
+func isMCPLoopbackHost(host string) bool {
+	normalized := strings.TrimSuffix(strings.ToLower(host), ".")
+	if normalized == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(normalized)
+	if ip == nil {
+		return false
+	}
+	if ipv4 := ip.To4(); ipv4 != nil {
+		return ipv4[0] == 127
+	}
+	return ip.Equal(net.IPv6loopback)
+}
+
+func validateMCPServerSpecForAgent(context, _ string, spec map[string]any) string {
+	return validateMCPServerSpec(context, spec)
+}
+
+func cloneMCPValidationValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = cloneMCPValidationValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = cloneMCPValidationValue(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func mergeMCPValidationSpec(destination, source map[string]any) {
+	for key, value := range source {
+		sourceMap, sourceIsMap := value.(map[string]any)
+		destinationMap, destinationIsMap := destination[key].(map[string]any)
+		if sourceIsMap && destinationIsMap {
+			mergeMCPValidationSpec(destinationMap, sourceMap)
+			continue
+		}
+		destination[key] = cloneMCPValidationValue(value)
+	}
+}
+
+func mcpValidationTransport(spec map[string]any) string {
+	transport := tx.GetString(spec, "transport", "stdio")
+	if transport == "" {
+		return "stdio"
+	}
+	return transport
+}
+
+func clearMCPValidationTransportFields(spec, override map[string]any) {
+	overrideTransport, explicitlySet := override["transport"].(string)
+	if !explicitlySet || overrideTransport == mcpValidationTransport(spec) {
+		return
+	}
+
+	switch overrideTransport {
+	case "stdio":
+		for _, field := range []string{"url", "headers", "bearerTokenEnvRef"} {
+			delete(spec, field)
+		}
+	case "streamable_http":
+		for _, field := range []string{"command", "args", "env", "envRef"} {
+			delete(spec, field)
+		}
+	}
+}
+
+func effectiveMCPValidationSpec(base, override map[string]any) map[string]any {
+	effective, _ := cloneMCPValidationValue(base).(map[string]any)
+	clearMCPValidationTransportFields(effective, override)
+	mergeMCPValidationSpec(effective, override)
+	return effective
+}
+
+func containsMCPString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func validateMCPServerPolicies(data map[string]any) string {
+	rawPolicies, exists := data["policies"]
+	if !exists {
+		return ""
+	}
+	policies, ok := rawPolicies.(map[string]any)
+	if !ok {
+		return "policies must be an object"
+	}
+
+	allowed := map[string]bool{
+		"forbid_authorization_headers_in_args": true,
+		"forbid_envref_in_args":                true,
+	}
+	var unknown []string
+	for key := range policies {
+		if !allowed[key] {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return fmt.Sprintf("unsupported MCP policy: %s", unknown[0])
+	}
+	for key := range allowed {
+		if value, exists := policies[key]; exists {
+			if _, ok := value.(bool); !ok {
+				return fmt.Sprintf("MCP policy %s must be a boolean", key)
+			}
+		}
+	}
+
+	forbidAuthorization := tx.GetBool(policies, "forbid_authorization_headers_in_args", false)
+	forbidEnvRef := tx.GetBool(policies, "forbid_envref_in_args", false)
+	if !forbidAuthorization && !forbidEnvRef {
+		return ""
+	}
+
+	servers := tx.GetMap(data, "servers")
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		spec, ok := servers[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		if policyErr := validateMCPArgPolicySpec("server '"+name+"'", spec, forbidAuthorization, forbidEnvRef); policyErr != "" {
+			return policyErr
+		}
+	}
+	return ""
+}
+
+func validateMCPArgPolicySpec(context string, spec map[string]any, forbidAuthorization, forbidEnvRef bool) string {
+	args := tx.GetStringSlice(spec, "args")
+	if forbidAuthorization {
+		for _, arg := range args {
+			compact := strings.ToLower(strings.Join(strings.Fields(arg), ""))
+			if strings.Contains(compact, "authorization:") {
+				return context + ": Authorization headers are forbidden in args"
+			}
+		}
+	}
+	if forbidEnvRef {
+		for _, key := range tx.GetStringSlice(spec, "envRef") {
+			for _, arg := range args {
+				if mcpArgReferencesEnv(arg, key) {
+					return fmt.Sprintf("%s: envRef '%s' is forbidden in args", context, key)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func mcpArgReferencesEnv(arg, key string) bool {
+	if key == "" {
+		return false
+	}
+	if strings.Contains(arg, "${"+key+"}") {
+		return true
+	}
+
+	needle := "$" + key
+	for searchFrom := 0; searchFrom < len(arg); {
+		relative := strings.Index(arg[searchFrom:], needle)
+		if relative < 0 {
+			return false
+		}
+		start := searchFrom + relative
+		end := start + len(needle)
+		if end == len(arg) || !isShellVariableNameByte(arg[end]) {
+			return true
+		}
+		searchFrom = end
+	}
+	return false
+}
+
+func isShellVariableNameByte(value byte) bool {
+	return value == '_' || value >= 'A' && value <= 'Z' || value >= 'a' && value <= 'z' || value >= '0' && value <= '9'
 }
 
 func crossCheckMCP(servers, profiles, compat map[string]any) []string {
@@ -472,6 +905,69 @@ func crossCheckMCP(servers, profiles, compat map[string]any) []string {
 					"profiles.json references unknown server '%s' in agent '%s'",
 					serverName, agent,
 				))
+			}
+		}
+	}
+
+	agentNamesForSpecValidation := make([]string, 0, len(profilesAgents))
+	for agent := range profilesAgents {
+		agentNamesForSpecValidation = append(agentNamesForSpecValidation, agent)
+	}
+	sort.Strings(agentNamesForSpecValidation)
+	for _, agent := range agentNamesForSpecValidation {
+		profile := tx.GetMap(profilesAgents, agent)
+		overrides := tx.GetMap(profile, "overrides")
+		assignedServers := append([]string(nil), tx.GetStringSlice(profile, "servers")...)
+		sort.Strings(assignedServers)
+		for _, serverName := range assignedServers {
+			serverProfile := tx.GetMap(tx.GetMap(profiles, "servers"), serverName)
+			if containsMCPString(tx.GetStringSlice(serverProfile, "disabled_for"), agent) {
+				continue
+			}
+			base := tx.GetMap(serverSpecs, serverName)
+			override := tx.GetMap(overrides, serverName)
+			if base == nil {
+				continue
+			}
+			if override == nil {
+				override = map[string]any{}
+			}
+			effective := effectiveMCPValidationSpec(base, override)
+			context := fmt.Sprintf("agent '%s' effective server '%s'", agent, serverName)
+			if specErr := validateMCPServerSpecForAgent(context, agent, effective); specErr != "" {
+				errors = append(errors, "profiles.json "+specErr)
+			}
+		}
+	}
+
+	policies := tx.GetMap(servers, "policies")
+	forbidAuthorization := tx.GetBool(policies, "forbid_authorization_headers_in_args", false)
+	forbidEnvRef := tx.GetBool(policies, "forbid_envref_in_args", false)
+	if forbidAuthorization || forbidEnvRef {
+		agentNames := make([]string, 0, len(profilesAgents))
+		for agent := range profilesAgents {
+			agentNames = append(agentNames, agent)
+		}
+		sort.Strings(agentNames)
+		for _, agent := range agentNames {
+			profile := tx.GetMap(profilesAgents, agent)
+			overrides := tx.GetMap(profile, "overrides")
+			serverNames := make([]string, 0, len(overrides))
+			for serverName := range overrides {
+				serverNames = append(serverNames, serverName)
+			}
+			sort.Strings(serverNames)
+			for _, serverName := range serverNames {
+				override := tx.GetMap(overrides, serverName)
+				base := tx.GetMap(serverSpecs, serverName)
+				if override == nil || base == nil {
+					continue
+				}
+				effective := effectiveMCPValidationSpec(base, override)
+				context := fmt.Sprintf("agent '%s' override for server '%s'", agent, serverName)
+				if policyErr := validateMCPArgPolicySpec(context, effective, forbidAuthorization, forbidEnvRef); policyErr != "" {
+					errors = append(errors, "profiles.json "+policyErr)
+				}
 			}
 		}
 	}

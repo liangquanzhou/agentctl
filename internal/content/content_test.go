@@ -83,7 +83,7 @@ func setupRulesEnv(t *testing.T) (configDir, targetPath, stateDir string) {
 	return configDir, targetPath, stateDir
 }
 
-// setupFullPlanEnv creates config dir with rules, commands, and ignore.
+// setupFullPlanEnv creates config dir with rules, commands, files, and ignore.
 // All targets are under $HOME.
 func setupFullPlanEnv(t *testing.T) string {
 	t.Helper()
@@ -93,17 +93,21 @@ func setupFullPlanEnv(t *testing.T) string {
 	configDir := filepath.Join(tmp, "config")
 	rulesDir := filepath.Join(configDir, "rules")
 	cmdsDir := filepath.Join(configDir, "commands")
+	filesDir := filepath.Join(configDir, "files")
 	os.MkdirAll(rulesDir, 0o755)
 	os.MkdirAll(cmdsDir, 0o755)
+	os.MkdirAll(filesDir, 0o755)
 
 	writeText(t, filepath.Join(rulesDir, "a.md"), "# Section A")
 	writeText(t, filepath.Join(cmdsDir, "greet.md"), "# Greet skill")
+	writeText(t, filepath.Join(filesDir, "launcher"), "#!/bin/sh\n")
 
 	rulesTarget := filepath.Join(htmp, "agent", "RULES.md")
 	os.MkdirAll(filepath.Dir(rulesTarget), 0o755)
 	cmdsTarget := filepath.Join(htmp, "agent", "commands")
 	os.MkdirAll(cmdsTarget, 0o755)
 	ignoreTarget := filepath.Join(htmp, "agent", ".agentignore")
+	fileTarget := filepath.Join(htmp, "bin", "launcher")
 
 	writeJSON(t, filepath.Join(rulesDir, "config.json"), map[string]any{
 		"agents": map[string]any{
@@ -117,6 +121,16 @@ func setupFullPlanEnv(t *testing.T) string {
 	writeJSON(t, filepath.Join(cmdsDir, "config.json"), map[string]any{
 		"agents": map[string]any{
 			"test-agent": map[string]any{"target_dir": cmdsTarget},
+		},
+	})
+
+	writeJSON(t, filepath.Join(filesDir, "config.json"), map[string]any{
+		"files": map[string]any{
+			"launcher": map[string]any{
+				"source": "launcher",
+				"target": fileTarget,
+				"mode":   "0755",
+			},
 		},
 	})
 
@@ -468,6 +482,26 @@ func TestResolvePath_RejectsEmpty(t *testing.T) {
 	_, err := resolvePath("")
 	if err == nil {
 		t.Fatal("should reject empty path")
+	}
+}
+
+func TestResolvePath_RejectsSymlinkedAncestorEscapeWithMissingChild(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolvePath(filepath.Join(link, "missing", "child", "launcher")); err == nil {
+		t.Fatal("target below a symlinked ancestor escaping home should fail")
 	}
 }
 
@@ -934,6 +968,23 @@ func TestContentPlan_TypeFilterIgnore(t *testing.T) {
 	}
 }
 
+func TestContentPlan_TypeFilterFiles(t *testing.T) {
+	configDir := setupFullPlanEnv(t)
+
+	result, err := ContentPlan(configDir, PlanOpts{TypeFilter: "files"})
+	if err != nil {
+		t.Fatalf("ContentPlan failed: %v", err)
+	}
+
+	items, _ := result["items"].([]map[string]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 files item, got %d", len(items))
+	}
+	if items[0]["type"] != "files" {
+		t.Errorf("type_filter='files' should only return files, got: %s", items[0]["type"])
+	}
+}
+
 func TestContentPlan_ProjectScopeRejectsNonRulesFilter(t *testing.T) {
 	configDir, _, _ := setupRulesEnv(t)
 
@@ -964,7 +1015,7 @@ func TestContentPlan_IncludesAllTypes(t *testing.T) {
 		types[item["type"].(string)] = true
 	}
 
-	for _, expected := range []string{"rules", "commands", "ignore"} {
+	for _, expected := range []string{"rules", "commands", "files", "ignore"} {
 		if !types[expected] {
 			t.Errorf("plan should include type %q, types found: %v", expected, types)
 		}

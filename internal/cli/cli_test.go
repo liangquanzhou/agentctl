@@ -17,7 +17,7 @@ func TestRootCommandStructure(t *testing.T) {
 		"init", "validate", "apply", "status", "drift", "reconcile",
 		"rollback", "doctor", "runs", "migrate", "stageb",
 		"mcp", "skills", "agents", "content",
-		"rules", "hooks", "commands", "ignore",
+		"rules", "hooks", "commands", "files", "ignore",
 	}
 
 	cmdMap := make(map[string]bool)
@@ -148,6 +148,42 @@ func TestContentTypeSubcommands(t *testing.T) {
 	}
 }
 
+func TestFilesSubcommands(t *testing.T) {
+	root := NewRootCmd("test")
+	var filesCmd *cobra.Command
+	for _, sub := range root.Commands() {
+		if sub.Name() == "files" {
+			filesCmd = sub
+			break
+		}
+	}
+	if filesCmd == nil {
+		t.Fatal("files command not found")
+	}
+
+	cmdMap := make(map[string]bool)
+	for _, sub := range filesCmd.Commands() {
+		cmdMap[sub.Name()] = true
+	}
+	for _, name := range []string{"plan", "apply", "status"} {
+		if !cmdMap[name] {
+			t.Errorf("expected files subcommand %q not found", name)
+		}
+	}
+	for _, name := range []string{"list", "add", "rm"} {
+		if cmdMap[name] {
+			t.Errorf("files should not expose unsupported CRUD subcommand %q", name)
+		}
+	}
+	for _, sub := range filesCmd.Commands() {
+		for _, name := range []string{"agent", "scope", "project-dir"} {
+			if sub.Flags().Lookup(name) != nil {
+				t.Errorf("files %s should not expose agent-scoped flag %q", sub.Name(), name)
+			}
+		}
+	}
+}
+
 // TestApplyFlags verifies the apply command has the expected flags.
 func TestApplyFlags(t *testing.T) {
 	root := NewRootCmd("test")
@@ -167,7 +203,7 @@ func TestApplyFlags(t *testing.T) {
 		"break-glass", "reason", "best-effort",
 		"source-dir",
 		"claude-dir", "codex-dir", "gemini-dir",
-		"antigravity-dir", "opencode-dir", "openclaw-dir", "trae-cn-dir",
+		"antigravity-dir", "opencode-dir", "openclaw-dir",
 	}
 
 	for _, name := range expected {
@@ -177,6 +213,9 @@ func TestApplyFlags(t *testing.T) {
 				t.Errorf("expected apply flag %q not found", name)
 			}
 		})
+	}
+	if applyCmd.Flags().Lookup("trae-cn-dir") != nil {
+		t.Error("apply should not expose removed Trae CN support")
 	}
 }
 
