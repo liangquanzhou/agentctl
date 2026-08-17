@@ -1254,7 +1254,12 @@ func TestValidateHooksConfig_InvalidFormat(t *testing.T) {
 
 // ── Rules config validation ──────────────────────────────────────────
 
-func TestValidateRulesConfig_MissingTarget(t *testing.T) {
+// A rules entry is an override on top of the agent's registry declaration and
+// tier default, so both "target" and "compose" are optional: the target falls
+// back to [rules] target in the agent's TOML, and the compose list to the tier.
+// An entry may therefore exist purely to set a separator or add a project scope.
+
+func TestValidateRulesConfig_TargetOptional(t *testing.T) {
 	cfg := map[string]any{
 		"agents": map[string]any{
 			"test": map[string]any{
@@ -1262,16 +1267,12 @@ func TestValidateRulesConfig_MissingTarget(t *testing.T) {
 			},
 		},
 	}
-	err := validateRulesConfig(cfg)
-	if err == nil {
-		t.Fatal("missing target should fail")
-	}
-	if !strings.Contains(err.Error(), "missing 'target'") {
-		t.Errorf("error message mismatch: %v", err)
+	if err := validateRulesConfig(cfg); err != nil {
+		t.Fatalf("omitting target should be valid (registry supplies it), got: %v", err)
 	}
 }
 
-func TestValidateRulesConfig_MissingCompose(t *testing.T) {
+func TestValidateRulesConfig_ComposeOptional(t *testing.T) {
 	cfg := map[string]any{
 		"agents": map[string]any{
 			"test": map[string]any{
@@ -1279,12 +1280,28 @@ func TestValidateRulesConfig_MissingCompose(t *testing.T) {
 			},
 		},
 	}
-	err := validateRulesConfig(cfg)
-	if err == nil {
-		t.Fatal("missing compose should fail")
+	if err := validateRulesConfig(cfg); err != nil {
+		t.Fatalf("omitting compose should be valid (tier supplies it), got: %v", err)
 	}
-	if !strings.Contains(err.Error(), "missing 'compose'") {
-		t.Errorf("error message mismatch: %v", err)
+}
+
+// Optional is not unchecked: a field that is present must have the right shape.
+func TestValidateRulesConfig_RejectsWrongFieldTypes(t *testing.T) {
+	tests := map[string]map[string]any{
+		"compose as string": {"compose": "a.md"},
+		"target as number":  {"target": 42},
+	}
+
+	for name, entry := range tests {
+		cfg := map[string]any{"agents": map[string]any{"test": entry}}
+		err := validateRulesConfig(cfg)
+		if err == nil {
+			t.Errorf("%s: expected an error, got nil", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "test") {
+			t.Errorf("%s: error should name the agent, got: %v", name, err)
+		}
 	}
 }
 
@@ -1466,7 +1483,11 @@ func TestContentPlan_SkipsDisabledAgent(t *testing.T) {
 	ResetDisabledAgentsCache()
 	t.Cleanup(ResetDisabledAgentsCache)
 
-	agentsDir := filepath.Join(tmpHome, ".config", "agentctl", "agents")
+	// The registry is read from <configDir>/agents, so that a plan for one config
+	// dir is never shaped by another's agent definitions. In normal use this is
+	// the same place as before, since DefaultAgentsDir sits inside DefaultConfigDir.
+	configDir := filepath.Join(tmpHome, "config")
+	agentsDir := filepath.Join(configDir, "agents")
 	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1479,7 +1500,6 @@ enabled = false
 path = "~/.ghost/config.json"
 `)
 
-	configDir := filepath.Join(tmpHome, "config")
 	rulesDir := filepath.Join(configDir, "rules")
 	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1514,5 +1534,216 @@ path = "~/.ghost/config.json"
 	}
 	if !foundLive {
 		t.Error("enabled agent 'live-agent' missing from plan")
+	}
+}
+
+// ── Registry-driven enrolment ────────────────────────────────────────
+
+// tieredEnv sets up a config dir whose agent registry lives inside it, with the
+// two rule files the minimal tier grants.
+func tieredEnv(t *testing.T, agentTOML string) (configDir, tmpHome string) {
+	t.Helper()
+	// EvalSymlinks: macOS TempDir is /var/folders → /private/var; IsUnderHome
+	// compares resolved home against literal not-yet-existing paths.
+	tmpHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", tmpHome)
+	ResetDisabledAgentsCache()
+	t.Cleanup(ResetDisabledAgentsCache)
+
+	configDir = filepath.Join(tmpHome, "config")
+	agentsDir := filepath.Join(configDir, "agents")
+	rulesDir := filepath.Join(configDir, "rules")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, filepath.Join(agentsDir, "solo.toml"), agentTOML)
+	writeText(t, filepath.Join(rulesDir, "shared.md"), "# Shared baseline")
+	writeText(t, filepath.Join(rulesDir, "memory-rule.md"), "# Shared memory")
+
+	// Tier contents live in the config dir, not in agentctl, so a test config dir
+	// needs its own catalogue. Names are neutral: the mechanism is
+	// environment-agnostic and so are its fixtures.
+	writeText(t, filepath.Join(configDir, "tiers.json"), `{
+  "memory_carriers": {"mcp_server": "memory-server", "rules_file": "memory-rule.md"},
+  "tiers": {
+    "minimal": {
+      "rules_compose": ["shared.md", "memory-rule.md"],
+      "mcp_servers": ["memory-server"]
+    }
+  }
+}`)
+	return configDir, tmpHome
+}
+
+// findItem returns the plan item for an agent and type.
+func findItem(items []map[string]any, agent, itemType string) map[string]any {
+	for _, item := range items {
+		if item["agent"] == agent && item["type"] == itemType {
+			return item
+		}
+	}
+	return nil
+}
+
+// TestContentPlan_AgentWithNoConfigEntryStillGetsRules is the point of the whole
+// mechanism: an agent that appears in no rules/config.json entry must still
+// receive its tier's rules, because enumerating config keys is what silently
+// left four agents with no behavioural rules at all.
+func TestContentPlan_AgentWithNoConfigEntryStillGetsRules(t *testing.T) {
+	configDir, tmpHome := tieredEnv(t, `
+[agent]
+name = "solo"
+
+[mcp]
+path = "~/.solo/config.json"
+
+[rules]
+target = "~/solo-AGENTS.md"
+
+[capability]
+tier = "minimal"
+`)
+	// Deliberately no rules/config.json at all.
+
+	result, err := ContentPlan(configDir, PlanOpts{TypeFilter: "rules"})
+	if err != nil {
+		t.Fatalf("ContentPlan failed: %v", err)
+	}
+
+	items, _ := result["items"].([]map[string]any)
+	item := findItem(items, "solo", "rules")
+	if item == nil {
+		t.Fatal("agent 'solo' got no rules item despite declaring a tier and a target")
+	}
+	wantTarget := filepath.Join(tmpHome, "solo-AGENTS.md")
+	if item["path"] != wantTarget {
+		t.Errorf("path = %v, want the registry-declared target %q", item["path"], wantTarget)
+	}
+	if item["changed"] != true {
+		t.Errorf("changed = %v, want true (target does not exist yet)", item["changed"])
+	}
+}
+
+// A config entry overrides the registry declaration rather than being required
+// alongside it.
+func TestContentPlan_ConfigTargetOverridesRegistry(t *testing.T) {
+	configDir, tmpHome := tieredEnv(t, `
+[agent]
+name = "solo"
+
+[mcp]
+path = "~/.solo/config.json"
+
+[rules]
+target = "~/from-registry.md"
+
+[capability]
+tier = "minimal"
+`)
+	overridden := filepath.Join(tmpHome, "from-config.md")
+	writeJSON(t, filepath.Join(configDir, "rules", "config.json"), map[string]any{
+		"agents": map[string]any{
+			"solo": map[string]any{"target": overridden},
+		},
+	})
+
+	result, err := ContentPlan(configDir, PlanOpts{TypeFilter: "rules"})
+	if err != nil {
+		t.Fatalf("ContentPlan failed: %v", err)
+	}
+
+	items, _ := result["items"].([]map[string]any)
+	item := findItem(items, "solo", "rules")
+	if item == nil {
+		t.Fatal("agent 'solo' got no rules item")
+	}
+	if item["path"] != overridden {
+		t.Errorf("path = %v, want the config override %q", item["path"], overridden)
+	}
+}
+
+// An agent whose tier grants rule files that this config dir does not contain
+// is skipped rather than failing the plan: a tier states what the tier grants,
+// the rules directory states what exists.
+func TestContentPlan_SkipsAgentWhenTierFilesAbsent(t *testing.T) {
+	configDir, _ := tieredEnv(t, `
+[agent]
+name = "solo"
+
+[mcp]
+path = "~/.solo/config.json"
+
+[rules]
+target = "~/solo-AGENTS.md"
+
+[capability]
+tier = "minimal"
+`)
+	// Remove the tier's rule sources, leaving the tier granting nothing available.
+	for _, name := range []string{"shared.md", "memory-rule.md"} {
+		if err := os.Remove(filepath.Join(configDir, "rules", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := ContentPlan(configDir, PlanOpts{TypeFilter: "rules"})
+	if err != nil {
+		t.Fatalf("ContentPlan should skip missing tier files, not fail: %v", err)
+	}
+	items, _ := result["items"].([]map[string]any)
+	if item := findItem(items, "solo", "rules"); item != nil {
+		t.Errorf("expected no rules item for 'solo', got %v", item)
+	}
+}
+
+// The hooks format comes from the registry when the config omits it — before
+// this, format existed in both places and only the config copy was ever read.
+func TestContentPlan_HooksFormatAndTargetFallBackToRegistry(t *testing.T) {
+	configDir, tmpHome := tieredEnv(t, `
+[agent]
+name = "solo"
+
+[mcp]
+path = "~/.solo/config.json"
+
+[hooks]
+format = "claude_hooks"
+target = "~/solo-settings.json"
+
+[capability]
+tier = "minimal"
+`)
+	// The config supplies only the events; format and target come from the TOML.
+	writeJSON(t, filepath.Join(configDir, "hooks", "config.json"), map[string]any{
+		"agents": map[string]any{
+			"solo": map[string]any{
+				"events": map[string]any{
+					"SessionEnd": []any{
+						map[string]any{"type": "command", "command": "echo hi"},
+					},
+				},
+			},
+		},
+	})
+
+	result, err := ContentPlan(configDir, PlanOpts{TypeFilter: "hooks"})
+	if err != nil {
+		t.Fatalf("ContentPlan failed: %v", err)
+	}
+
+	items, _ := result["items"].([]map[string]any)
+	item := findItem(items, "solo", "hooks")
+	if item == nil {
+		t.Fatal("agent 'solo' got no hooks item despite declaring events")
+	}
+	wantTarget := filepath.Join(tmpHome, "solo-settings.json")
+	if item["path"] != wantTarget {
+		t.Errorf("path = %v, want the registry-declared target %q", item["path"], wantTarget)
 	}
 }

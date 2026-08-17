@@ -58,11 +58,18 @@ func newValidateCmd() *cobra.Command {
 		Short: "Validate config",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			configDir, _ := cmd.Flags().GetString("config-dir")
-			ok, errors := validate.ValidateConfig(configDir)
+			ok, findings := validate.ValidateConfig(configDir)
 			if ok {
 				fmt.Println(green("OK") + " config valid: " + configDir)
+				// Warnings do not fail validation, but printing only "OK" would
+				// hide them entirely — exactly the false green these checks exist
+				// to remove.
+				for _, f := range findings {
+					fmt.Println("- " + f)
+				}
 				return nil
 			}
+			errors := findings
 			fmt.Println(red("FAILED") + " config invalid: " + configDir)
 			for _, e := range errors {
 				fmt.Println("- " + e)

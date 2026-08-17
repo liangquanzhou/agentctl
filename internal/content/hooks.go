@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	agentreg "agentctl/internal/agents"
 	"agentctl/internal/tx"
 )
 
@@ -141,13 +142,15 @@ func validateHooksConfig(cfg map[string]any) error {
 		if !ok {
 			return fmt.Errorf("agent %q: expected object", name)
 		}
-		target := tx.GetString(agentCfg, "target", "")
-		if target == "" {
-			return fmt.Errorf("agent %q: missing 'target'", name)
-		}
+		// "target" and "format" may come from the agent's TOML instead, so their
+		// absence here is not an error; resolveHooksSpec reports the case where
+		// neither source supplies them. A format that *is* written here must
+		// still name a real adapter.
 		format := tx.GetString(agentCfg, "format", "")
-		if _, ok := hooksAdapters[format]; !ok {
-			return fmt.Errorf("agent %q: unknown hooks format: %s", name, format)
+		if format != "" {
+			if _, ok := hooksAdapters[format]; !ok {
+				return fmt.Errorf("agent %q: unknown hooks format: %s", name, format)
+			}
 		}
 		// Model constraint: codex_notify requires notify, others require events
 		if format == "codex_notify" {
@@ -169,25 +172,74 @@ func validateHooksConfig(cfg map[string]any) error {
 	return nil
 }
 
+// ── Spec resolution ──────────────────────────────────────────────────
+
+// hooksSpec is one agent's resolved hooks plan.
+type hooksSpec struct {
+	Target string
+	Format string
+	Cfg    map[string]any // the config entry, carrying events and preserve flags
+}
+
+// resolveHooksSpec merges an agent's registry declaration with its hooks config
+// entry. Plan and Apply both resolve through here so they cannot disagree.
+//
+// takes is false when there is nothing to inject. Hook events are only ever
+// declared in the config: the write-back command belongs to kg-memory-mcp, and
+// generating it here would bake another tool's CLI into agentctl — including for
+// the agents that tool does not support, where the generated command would just
+// fail. So an agent with no entry receives no hooks, and the case that actually
+// matters (an agent declaring memory = "rw" with no write-back path anywhere) is
+// reported by validation instead.
+func resolveHooksSpec(defn agentreg.AgentDefinition, override map[string]any) (hooksSpec, bool, error) {
+	if len(tx.GetMap(override, "events")) == 0 {
+		return hooksSpec{}, false, nil
+	}
+
+	target := defn.HooksTarget
+	if raw := tx.GetString(override, "target", ""); raw != "" {
+		resolved, err := resolvePath(raw)
+		if err != nil {
+			return hooksSpec{}, false, err
+		}
+		target = resolved
+	}
+	if target == "" {
+		return hooksSpec{}, false, fmt.Errorf(
+			"agent %q: hook events declared but no target — set [hooks] target in the agent TOML", defn.Name)
+	}
+
+	format := defn.ResolveHooksFormat(tx.GetString(override, "format", ""))
+	if _, known := hooksAdapters[format]; !known {
+		return hooksSpec{}, false, fmt.Errorf("unknown hooks format: %s", format)
+	}
+
+	return hooksSpec{Target: target, Format: format, Cfg: override}, true, nil
+}
+
 // ── Apply ────────────────────────────────────────────────────────────
 
 // applyHookChange injects hooks into the target settings file (JSON or TOML).
-func applyHookChange(hooksCfg map[string]any, agent, path string) error {
-	agents := tx.GetMap(hooksCfg, "agents")
-	hookCfgRaw, ok := agents[agent]
+//
+// It resolves the same spec Plan did, so what gets injected is what was planned.
+func applyHookChange(configDir string, hooksCfg map[string]any, agent, path string) error {
+	defn, ok := lookupAgent(configDir, agent)
 	if !ok {
-		return fmt.Errorf("agent %q not found in hooks config", agent)
-	}
-	hookCfg, ok := hookCfgRaw.(map[string]any)
-	if !ok {
-		return fmt.Errorf("agent %q: invalid hooks config", agent)
+		// Plan admits unregistered agents from their config entry alone.
+		defn = agentreg.AgentDefinition{Name: agent}
 	}
 
-	format := tx.GetString(hookCfg, "format", "")
-	adapter, ok := hooksAdapters[format]
-	if !ok {
-		return fmt.Errorf("unknown hooks format: %s", format)
+	spec, takes, err := resolveHooksSpec(defn, planeOverride(configDir, hooksCfg, defn.Name))
+	if err != nil {
+		return err
 	}
+	if !takes {
+		return fmt.Errorf("agent %q takes no hooks but a change was planned for it", agent)
+	}
+
+	hookCfg := spec.Cfg
+	format := spec.Format
+	adapter := hooksAdapters[format]
 
 	// Read existing file, preserving all other fields
 	var full map[string]any

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -30,20 +31,149 @@ func DefaultConfigDir() string {
 
 // ── Disabled agents ──────────────────────────────────────────────────
 
-var disabledCache map[string]bool
+// registryView caches the three lookups the content planes need from the agent
+// registry, keyed by config dir.
+//
+// The registry is loaded from <configDir>/agents rather than the default
+// location, so every input to a plan comes from the same config dir it was
+// asked about — a plan for one config dir must not be shaped by another's
+// agent definitions.
+type registryView struct {
+	byName   map[string]agentreg.AgentDefinition
+	disabled map[string]bool
+	alias    map[string]string
+}
+
+var registryViews = map[string]*registryView{}
+
+func loadRegistryView(configDir string) *registryView {
+	if view, ok := registryViews[configDir]; ok {
+		return view
+	}
+	registry := agentreg.LoadAgentRegistry(filepath.Join(configDir, "agents"))
+	view := &registryView{
+		byName:   registry,
+		disabled: agentreg.DisabledNames(registry),
+		alias:    agentreg.BuildAliasMap(registry),
+	}
+	registryViews[configDir] = view
+	return view
+}
+
+// agentRegistry returns the agent registry for a config dir.
+func agentRegistry(configDir string) map[string]agentreg.AgentDefinition {
+	return loadRegistryView(configDir).byName
+}
 
 // agentDisabled reports whether a config "agents" key refers to a disabled
 // agent, so all agent-scoped content planes skip its entries.
-func agentDisabled(name string) bool {
-	if disabledCache == nil {
-		disabledCache = agentreg.DisabledNames(agentreg.LoadAgentRegistry(""))
-	}
-	return disabledCache[strings.ToLower(name)]
+func agentDisabled(configDir, name string) bool {
+	return loadRegistryView(configDir).disabled[strings.ToLower(name)]
 }
 
-// ResetDisabledAgentsCache clears the cached disabled set (intended for testing).
+// canonicalAgent resolves a config key — a canonical name or an alias — to the
+// agent it names, so an entry keyed "claude" still reaches "claude-code".
+func canonicalAgent(configDir, key string) (string, bool) {
+	name, ok := loadRegistryView(configDir).alias[strings.ToLower(key)]
+	return name, ok
+}
+
+// lookupAgent returns an agent's registry definition by canonical name or alias.
+func lookupAgent(configDir, key string) (agentreg.AgentDefinition, bool) {
+	name, ok := canonicalAgent(configDir, key)
+	if !ok {
+		return agentreg.AgentDefinition{}, false
+	}
+	defn, ok := agentRegistry(configDir)[name]
+	return defn, ok
+}
+
+// ResetDisabledAgentsCache clears the cached registry views (intended for testing).
 func ResetDisabledAgentsCache() {
-	disabledCache = nil
+	registryViews = map[string]*registryView{}
+}
+
+// planeAgent pairs an enabled agent with its override entry for one plane.
+type planeAgent struct {
+	Name     string
+	Defn     agentreg.AgentDefinition
+	Override map[string]any // nil when this plane's config has no entry for it
+}
+
+// planeAgents returns every enabled agent together with its override for one
+// plane's config, in deterministic name order.
+//
+// The registry is the enrolment list — the config is not. An agent absent from a
+// plane's config still gets processed and falls back to its tier defaults.
+// Enumerating config keys instead is what let four agents run with no rules and
+// five with no conversation write-back while validation still reported
+// everything valid: a missing key meant the loop never reached that agent.
+func planeAgents(configDir string, planeCfg map[string]any) []planeAgent {
+	entries := make(map[string]planeAgent)
+
+	for name, defn := range agentRegistry(configDir) {
+		if defn.Disabled {
+			continue
+		}
+		entries[name] = planeAgent{Name: name, Defn: defn}
+	}
+
+	for key, raw := range planeCfg {
+		cfg, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, known := canonicalAgent(configDir, key); known {
+			// Disabled agents have no entry, so an override for one stays out.
+			if entry, live := entries[name]; live {
+				entry.Override = cfg
+				entries[name] = entry
+			}
+			continue
+		}
+		// A config entry naming no registered agent is still processed, from its
+		// own values alone: the registry decides who receives tier defaults, not
+		// who is allowed to exist. Validation reports the gap so an unregistered
+		// agent does not quietly miss out on defaults.
+		entries[key] = planeAgent{
+			Name:     key,
+			Defn:     agentreg.AgentDefinition{Name: key},
+			Override: cfg,
+		}
+	}
+
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	plane := make([]planeAgent, 0, len(names))
+	for _, name := range names {
+		plane = append(plane, entries[name])
+	}
+	return plane
+}
+
+// planeOverride returns an agent's entry from a plane's config, or nil. Reads
+// from a nil map are safe, so callers can pass the result straight through.
+func planeOverride(configDir string, planeCfg map[string]any, agent string) map[string]any {
+	agents := tx.GetMap(planeCfg, "agents")
+	for key, raw := range agents {
+		name, known := canonicalAgent(configDir, key)
+		if !known {
+			// Unregistered agent: match on the literal key, matching how
+			// planeAgents admits it.
+			name = key
+		}
+		if name != agent {
+			continue
+		}
+		if cfg, ok := raw.(map[string]any); ok {
+			return cfg
+		}
+	}
+	return nil
 }
 
 // ── Option structs ───────────────────────────────────────────────────
@@ -117,43 +247,19 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 
 	// --- Rules ---
 	if opts.TypeFilter == "" || opts.TypeFilter == "rules" {
-		agents := tx.GetMap(rulesCfg, "agents")
-		for _, agent := range sortedMapKeys(agents) {
-			if agentDisabled(agent) {
+		for _, pa := range planeAgents(configDir, tx.GetMap(rulesCfg, "agents")) {
+			agent := pa.Name
+
+			spec, takes, specErr := resolveRulesSpec(pa.Defn, pa.Override,
+				ApplyOpts{Scope: opts.Scope, ProjectDir: opts.ProjectDir}, rulesDir)
+			if specErr != nil {
+				return nil, specErr
+			}
+			if !takes {
+				// No target declared anywhere: this agent receives no rules.
 				continue
 			}
-			ruleCfgRaw := agents[agent]
-			ruleCfg, ok := ruleCfgRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-
-			var targetPath string
-			var compose []string
-			var sep string
-
-			if opts.Scope == "project" {
-				pcfg := tx.GetMap(ruleCfg, "project")
-				if pcfg == nil {
-					continue
-				}
-				if opts.ProjectDir == "" {
-					return nil, fmt.Errorf("--project-dir is required for project scope")
-				}
-				targetPath, err = resolveProjectPath(opts.ProjectDir, tx.GetString(pcfg, "target", ""))
-				if err != nil {
-					return nil, err
-				}
-				compose = tx.GetStringSlice(pcfg, "compose")
-				sep = tx.GetString(pcfg, "separator", "\n\n")
-			} else {
-				targetPath, err = resolvePath(tx.GetString(ruleCfg, "target", ""))
-				if err != nil {
-					return nil, err
-				}
-				compose = tx.GetStringSlice(ruleCfg, "compose")
-				sep = tx.GetString(ruleCfg, "separator", "\n\n")
-			}
+			targetPath, compose, sep := spec.Target, spec.Compose, spec.Sep
 
 			desired, err := composeRules(rulesDir, compose, sep)
 			if err != nil {
@@ -208,27 +314,18 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		agents := tx.GetMap(hooksCfg, "agents")
-		for _, agent := range sortedMapKeys(agents) {
-			if agentDisabled(agent) {
+		for _, pa := range planeAgents(configDir, tx.GetMap(hooksCfg, "agents")) {
+			agent := pa.Name
+
+			spec, takes, specErr := resolveHooksSpec(pa.Defn, pa.Override)
+			if specErr != nil {
+				return nil, specErr
+			}
+			if !takes {
 				continue
 			}
-			hookCfgRaw := agents[agent]
-			hookCfg, ok := hookCfgRaw.(map[string]any)
-			if !ok {
-				continue
-			}
-
-			targetPath, err := resolvePath(tx.GetString(hookCfg, "target", ""))
-			if err != nil {
-				return nil, err
-			}
-
-			format := tx.GetString(hookCfg, "format", "")
-			adapter, ok := hooksAdapters[format]
-			if !ok {
-				return nil, fmt.Errorf("unknown hooks format: %s", format)
-			}
+			targetPath, format, hookCfg := spec.Target, spec.Format, spec.Cfg
+			adapter := hooksAdapters[format]
 
 			contentTargetKey := targetPath + "#hooks"
 			if hooksSeenTargets[contentTargetKey] {
@@ -304,7 +401,7 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 		commandsDir := filepath.Join(configDir, "commands")
 		agents := tx.GetMap(commandsCfg, "agents")
 		for _, agent := range sortedMapKeys(agents) {
-			if agentDisabled(agent) {
+			if agentDisabled(configDir, agent) {
 				continue
 			}
 			cmdCfgRaw := agents[agent]
@@ -349,7 +446,7 @@ func ContentPlan(configDir string, opts PlanOpts) (map[string]any, error) {
 			desiredIgnore := buildIgnoreContent(patterns)
 			agents := tx.GetMap(ignoreCfg, "agents")
 			for _, agent := range sortedMapKeys(agents) {
-				if agentDisabled(agent) {
+				if agentDisabled(configDir, agent) {
 					continue
 				}
 				ignCfgRaw := agents[agent]
@@ -601,9 +698,9 @@ func ContentApply(configDir, stateDir string, opts ApplyOpts) (map[string]any, e
 			var writeErr error
 			switch itemType {
 			case "rules":
-				writeErr = applyRuleChange(rulesCfg, rulesDir, opts, itemAgent, path)
+				writeErr = applyRuleChange(configDir, rulesCfg, rulesDir, opts, itemAgent, path)
 			case "hooks":
-				writeErr = applyHookChange(hooksCfg, itemAgent, path)
+				writeErr = applyHookChange(configDir, hooksCfg, itemAgent, path)
 			case "commands":
 				writeErr = applyCommandChange(item, path)
 			case "files":

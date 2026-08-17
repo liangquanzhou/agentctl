@@ -277,7 +277,13 @@ func ValidateConfig(configDir string) (bool, []string) {
 		}
 	}
 
-	return len(errors) == 0, errors
+	// Cross-plane capability invariants. Everything above validates one file at a
+	// time, which is why a config could be fully "valid" while agents silently
+	// went without rules or write-back.
+	errors = append(errors, checkCapabilityInvariants(configDir, loaded)...)
+
+	// Warnings are reported but do not fail validation.
+	return findingsPass(errors), errors
 }
 
 func rulesAliasSignature(ruleCfg map[string]any) string {

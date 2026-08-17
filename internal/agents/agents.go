@@ -25,6 +25,49 @@ type AgentDefinition struct {
 	SkillsTarget   string   // empty string means no skills
 	BinaryNames    []string // executable names for which-style detection
 	Disabled       bool     // [agent] enabled = false in override TOML; execution-plane helpers skip it
+
+	// Where composed rules and injected hooks land. These live here rather than
+	// in the planes' config.json because each agent has its own filename
+	// convention (CLAUDE.md / AGENTS.md / GEMINI.md), so a tier cannot derive
+	// them — and without them here, a plane enumerating the registry would have
+	// nowhere to write an agent that has no config entry.
+	//
+	// An empty target means the agent cannot receive that plane at all, which is
+	// a legitimate state, not a misconfiguration: GUI agents like claude-desktop
+	// take their global instructions from in-app settings and expose no file for
+	// agentctl to write.
+	RulesTarget       string
+	RulesExtraCompose []string // agent-specific rule files appended after the tier's
+	HooksTarget       string
+
+	// Capability declaration — see capability.go. CapTier names an entry in the
+	// tier catalogue (<configDir>/tiers.json); it has no default and no builtin
+	// value, because an unset tier must be an error surfaced by validation rather
+	// than a silent fallback: guessing the widest tier escalates an agent and
+	// guessing the narrowest strips one.
+	CapTier         string
+	CapMemory       string // rw | ro | none; defaults to rw
+	CapMCPAdd       []string
+	CapMCPRemove    []string
+	CapSkillsAdd    []string
+	CapSkillsRemove []string
+
+	// tiers is the loaded tier catalogue, shared read-only across the registry so
+	// that ResolveCapability needs no extra argument at every call site.
+	tiers *TierTable
+
+	// WritebackProbe points at a conversation write-back path outside the
+	// agentctl hooks plane — an agent-native plugin, say. Validation checks the
+	// file exists rather than re-encoding another tool's hardcoded agent
+	// allowlist.
+	//
+	// Note what this does and does not establish: the file existing proves the
+	// path is installed, not that the agent still loads it or that archiving
+	// actually happens. opencode was the live example — its plugin file was
+	// present the whole time while archiving had in fact stopped months earlier.
+	// Only real archive records prove that, which is a check for whatever owns
+	// the archive, not for a config distributor.
+	WritebackProbe string
 }
 
 // AgentSpec is an engine-compatible agent specification.
@@ -43,16 +86,20 @@ func builtinAgents() map[string]AgentDefinition {
 	h := home()
 	return map[string]AgentDefinition{
 		"claude-code": {
-			Name:           "claude-code",
-			Aliases:        []string{"claude"},
-			DisplayOrder:   1,
-			MCPFileType:    "claude_json",
-			MCPPath:        filepath.Join(h, ".claude.json"),
-			MCPInjectKey:   "mcpServers",
-			MCPManagedKeys: []string{"mcpServers", "projects.*.mcpServers"},
-			HooksFormat:    "claude_hooks",
-			SkillsTarget:   filepath.Join(h, ".claude", "skills"),
-			BinaryNames:    []string{"claude"},
+			Name:              "claude-code",
+			Aliases:           []string{"claude"},
+			DisplayOrder:      1,
+			MCPFileType:       "claude_json",
+			MCPPath:           filepath.Join(h, ".claude.json"),
+			MCPInjectKey:      "mcpServers",
+			MCPManagedKeys:    []string{"mcpServers", "projects.*.mcpServers"},
+			HooksFormat:       "claude_hooks",
+			SkillsTarget:      filepath.Join(h, ".claude", "skills"),
+			BinaryNames:       []string{"claude"},
+			RulesTarget:       filepath.Join(h, ".claude", "CLAUDE.md"),
+			RulesExtraCompose: []string{"memory-claude.md", "claude-code.md"},
+			HooksTarget:       filepath.Join(h, ".claude", "settings.json"),
+			CapMemory:         MemoryReadWrite,
 		},
 		"claude-desktop": {
 			Name:           "claude-desktop",
@@ -64,6 +111,7 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPManagedKeys: []string{"mcpServers"},
 			SkillsTarget:   claudeDesktopSkillsTarget("Claude"),
 			BinaryNames:    []string{},
+			CapMemory:      MemoryReadOnly,
 		},
 		"claude-3p": {
 			Name:           "claude-3p",
@@ -75,19 +123,24 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPManagedKeys: []string{"mcpServers"},
 			SkillsTarget:   claudeDesktopSkillsTarget("Claude-3p"),
 			BinaryNames:    []string{},
+			CapMemory:      MemoryReadOnly,
 		},
 		"codex": {
-			Name:           "codex",
-			Aliases:        []string{},
-			DisplayOrder:   4,
-			MCPFileType:    "codex_toml",
-			MCPPath:        filepath.Join(h, ".codex", "config.toml"),
-			MCPInjectKey:   "mcp_servers",
-			MCPManagedKeys: []string{"mcp_servers"},
-			MCPPreserve:    []string{"browser_bridge"},
-			HooksFormat:    "codex_hooks",
-			SkillsTarget:   filepath.Join(h, ".codex", "skills"),
-			BinaryNames:    []string{"codex"},
+			Name:              "codex",
+			Aliases:           []string{},
+			DisplayOrder:      4,
+			MCPFileType:       "codex_toml",
+			MCPPath:           filepath.Join(h, ".codex", "config.toml"),
+			MCPInjectKey:      "mcp_servers",
+			MCPManagedKeys:    []string{"mcp_servers"},
+			MCPPreserve:       []string{"browser_bridge"},
+			HooksFormat:       "codex_hooks",
+			SkillsTarget:      filepath.Join(h, ".codex", "skills"),
+			BinaryNames:       []string{"codex"},
+			RulesTarget:       filepath.Join(h, ".codex", "AGENTS.md"),
+			RulesExtraCompose: []string{"codex.md"},
+			HooksTarget:       filepath.Join(h, ".codex", "hooks.json"),
+			CapMemory:         MemoryReadWrite,
 		},
 		"gemini-cli": {
 			Name:           "gemini-cli",
@@ -100,18 +153,25 @@ func builtinAgents() map[string]AgentDefinition {
 			HooksFormat:    "gemini_hooks",
 			SkillsTarget:   filepath.Join(h, ".gemini", "skills"),
 			BinaryNames:    []string{"gemini"},
+			// No RulesTarget: the CLI is gone and ~/.gemini/GEMINI.md now belongs
+			// to antigravity, so claiming it here would collide on that target.
+			CapMemory: MemoryNone,
 		},
 		"antigravity": {
-			Name:           "antigravity",
-			Aliases:        []string{},
-			DisplayOrder:   6,
-			MCPFileType:    "json",
-			MCPPath:        filepath.Join(h, ".gemini", "antigravity", "mcp_config.json"),
-			MCPInjectKey:   "mcpServers",
-			MCPManagedKeys: []string{"mcpServers"},
-			HooksFormat:    "",
-			SkillsTarget:   filepath.Join(h, ".gemini", "antigravity", "skills"),
-			BinaryNames:    []string{"antigravity"},
+			Name:              "antigravity",
+			Aliases:           []string{},
+			DisplayOrder:      6,
+			MCPFileType:       "json",
+			MCPPath:           filepath.Join(h, ".gemini", "antigravity", "mcp_config.json"),
+			MCPInjectKey:      "mcpServers",
+			MCPManagedKeys:    []string{"mcpServers"},
+			HooksFormat:       "codex_hooks",
+			SkillsTarget:      filepath.Join(h, ".gemini", "antigravity", "skills"),
+			BinaryNames:       []string{"antigravity"},
+			RulesTarget:       filepath.Join(h, ".gemini", "GEMINI.md"),
+			RulesExtraCompose: []string{"antigravity.md"},
+			HooksTarget:       filepath.Join(h, ".gemini", "antigravity-cli", "settings.json"),
+			CapMemory:         MemoryReadWrite,
 		},
 		"opencode": {
 			Name:           "opencode",
@@ -124,6 +184,9 @@ func builtinAgents() map[string]AgentDefinition {
 			HooksFormat:    "",
 			SkillsTarget:   filepath.Join(h, ".config", "opencode", "skills"),
 			BinaryNames:    []string{"opencode"},
+			RulesTarget:    filepath.Join(h, ".config", "opencode", "AGENTS.md"),
+			CapMemory:      MemoryReadWrite,
+			WritebackProbe: filepath.Join(h, ".config", "opencode", "plugin", "kg-archive.ts"),
 		},
 		"openclaw": {
 			Name:           "openclaw",
@@ -136,18 +199,23 @@ func builtinAgents() map[string]AgentDefinition {
 			HooksFormat:    "",
 			SkillsTarget:   filepath.Join(h, ".openclaw", "skills"),
 			BinaryNames:    []string{"openclaw"},
+			CapMemory:      MemoryNone,
 		},
 		"smartwork": {
-			Name:           "smartwork",
-			Aliases:        []string{},
-			DisplayOrder:   10,
-			MCPFileType:    "codex_toml",
-			MCPPath:        filepath.Join(h, ".SmartWork", "config.toml"),
-			MCPInjectKey:   "mcp_servers",
-			MCPManagedKeys: []string{"mcp_servers"},
-			HooksFormat:    "codex_hooks",
-			SkillsTarget:   filepath.Join(h, ".SmartWork", "skills"),
-			BinaryNames:    []string{"smartwork"},
+			Name:              "smartwork",
+			Aliases:           []string{},
+			DisplayOrder:      10,
+			MCPFileType:       "codex_toml",
+			MCPPath:           filepath.Join(h, ".SmartWork", "config.toml"),
+			MCPInjectKey:      "mcp_servers",
+			MCPManagedKeys:    []string{"mcp_servers"},
+			HooksFormat:       "codex_hooks",
+			SkillsTarget:      filepath.Join(h, ".SmartWork", "skills"),
+			BinaryNames:       []string{"smartwork"},
+			RulesTarget:       filepath.Join(h, ".SmartWork", "AGENTS.md"),
+			RulesExtraCompose: []string{"smartwork.md"},
+			HooksTarget:       filepath.Join(h, ".SmartWork", "hooks.json"),
+			CapMemory:         MemoryReadWrite,
 		},
 	}
 }
@@ -199,6 +267,8 @@ func parseTOML(path string) (AgentDefinition, error) {
 	mcp := tx.GetMap(data, "mcp")
 	hooks := tx.GetMap(data, "hooks")
 	skills := tx.GetMap(data, "skills")
+	capability := tx.GetMap(data, "capability")
+	rules := tx.GetMap(data, "rules")
 
 	name := tx.GetString(agent, "name", "")
 	if name == "" {
@@ -253,6 +323,19 @@ func parseTOML(path string) (AgentDefinition, error) {
 		}
 	}
 
+	expandedProbe, err := expandUnderHome(name, "capability.writeback_probe", tx.GetString(capability, "writeback_probe", ""))
+	if err != nil {
+		return AgentDefinition{}, err
+	}
+	expandedRulesTarget, err := expandUnderHome(name, "rules.target", tx.GetString(rules, "target", ""))
+	if err != nil {
+		return AgentDefinition{}, err
+	}
+	expandedHooksTarget, err := expandUnderHome(name, "hooks.target", tx.GetString(hooks, "target", ""))
+	if err != nil {
+		return AgentDefinition{}, err
+	}
+
 	return AgentDefinition{
 		Name:           name,
 		Aliases:        aliases,
@@ -265,7 +348,45 @@ func parseTOML(path string) (AgentDefinition, error) {
 		HooksFormat:    tx.GetString(hooks, "format", ""),
 		SkillsTarget:   expandedSkillsTarget,
 		Disabled:       !enabled,
+
+		// An absent tier stays empty on purpose — validation reports it.
+		CapTier:         tx.GetString(capability, "tier", ""),
+		CapMemory:       tx.GetString(capability, "memory", MemoryReadWrite),
+		CapMCPAdd:       tx.GetStringSlice(capability, "mcp_add"),
+		CapMCPRemove:    tx.GetStringSlice(capability, "mcp_remove"),
+		CapSkillsAdd:    tx.GetStringSlice(capability, "skills_add"),
+		CapSkillsRemove: tx.GetStringSlice(capability, "skills_remove"),
+		WritebackProbe:  expandedProbe,
+
+		RulesTarget:       expandedRulesTarget,
+		RulesExtraCompose: tx.GetStringSlice(rules, "extra_compose"),
+		HooksTarget:       expandedHooksTarget,
 	}, nil
+}
+
+// expandUnderHome expands a leading ~, makes the path absolute, and rejects
+// paths that escape the home directory, naming the offending field in the error.
+// An empty value stays empty: "this agent has no target for that plane" is a
+// valid declaration.
+//
+// Making it absolute matters. IsUnderHome resolves a relative path against the
+// current working directory to validate it, so a relative declaration can pass
+// validation and then be resolved against a *different* working directory later
+// — writing a composed instruction file, or probing for a write-back path, from
+// wherever the process happens to be. Storing the absolute form keeps
+// validation, storage and every consumer talking about the same file.
+func expandUnderHome(agentName, field, raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	absolute, err := filepath.Abs(tx.ExpandUser(raw))
+	if err != nil {
+		return "", fmt.Errorf("agent %q: %s: %w", agentName, field, err)
+	}
+	if err := tx.IsUnderHome(absolute); err != nil {
+		return "", fmt.Errorf("agent %q: %s %w", agentName, field, err)
+	}
+	return absolute, nil
 }
 
 // MissingFieldError indicates a required TOML field is missing.
@@ -284,11 +405,16 @@ func LoadAgentRegistry(agentsDir string) map[string]AgentDefinition {
 		agentsDir = DefaultAgentsDir()
 	}
 
+	// The tier catalogue sits in the same config dir as the agents dir. A missing
+	// or unparseable catalogue yields an empty table, so no tier resolves and
+	// validation reports it — see LoadTierTable.
+	tiers, _ := LoadTierTable(DefaultTiersPath(filepath.Dir(agentsDir)))
+
 	registry := builtinAgents()
 
 	entries, err := os.ReadDir(agentsDir)
 	if err != nil {
-		return registry // dir doesn't exist or unreadable — use builtins
+		return attachTiers(registry, tiers) // dir missing — builtins only
 	}
 
 	for _, entry := range entries {
@@ -303,6 +429,16 @@ func LoadAgentRegistry(agentsDir string) map[string]AgentDefinition {
 		registry[defn.Name] = defn
 	}
 
+	return attachTiers(registry, tiers)
+}
+
+// attachTiers shares the tier catalogue with every definition, so
+// ResolveCapability needs no extra argument at each call site.
+func attachTiers(registry map[string]AgentDefinition, tiers *TierTable) map[string]AgentDefinition {
+	for name, defn := range registry {
+		defn.tiers = tiers
+		registry[name] = defn
+	}
 	return registry
 }
 
