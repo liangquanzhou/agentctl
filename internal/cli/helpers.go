@@ -72,6 +72,14 @@ func DefaultSkillsTargets() map[string]string {
 	return agents.BuildSkillsTargets(agents.LoadAgentRegistry(""))
 }
 
+// DefaultSubagentsSource returns the default subagents source directory.
+func DefaultSubagentsSource() string { return filepath.Join(homeDir(), ".config", "agentctl", "subagents") }
+
+// DefaultSubagentsTargets returns the default subagents target directories.
+func DefaultSubagentsTargets() map[string]string {
+	return agents.BuildSubagentsTargets(agents.LoadAgentRegistry(""))
+}
+
 // AgentDisplayOrder returns agents sorted by display order.
 func AgentDisplayOrder() []string {
 	return agents.BuildDisplayOrder(agents.LoadAgentRegistry(""))
@@ -146,6 +154,58 @@ func getSkillsTargets(cmd *cobra.Command) map[string]string {
 	targets := make(map[string]string)
 	for _, key := range skillsTargetKeys() {
 		val, _ := cmd.Flags().GetString(key + "-dir")
+		if val != "" {
+			targets[key] = val
+		}
+	}
+	return targets
+}
+
+// ── Subagents flag helpers ───────────────────────────────────────────
+
+func subagentsTargetKeys() []string {
+	registry := agents.LoadAgentRegistry("")
+	seen := make(map[string]bool)
+	var keys []string
+	for _, name := range agents.BuildDisplayOrder(registry) {
+		defn := registry[name]
+		if defn.SubagentsTarget == "" {
+			continue
+		}
+		key := defn.Name
+		if len(defn.Aliases) > 0 {
+			key = defn.Aliases[0]
+		}
+		if seen[defn.SubagentsTarget] {
+			continue
+		}
+		seen[defn.SubagentsTarget] = true
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func addSubagentsFlags(cmd *cobra.Command) {
+	cmd.Flags().String("subagents-source-dir", DefaultSubagentsSource(), "Subagents source dir")
+	defaults := DefaultSubagentsTargets()
+	for _, key := range subagentsTargetKeys() {
+		flagName := "subagents-" + key + "-dir"
+		if cmd.Flags().Lookup(flagName) != nil {
+			continue
+		}
+		cmd.Flags().String(flagName, defaults[key], key+" subagents dir")
+	}
+}
+
+func getSubagentsSource(cmd *cobra.Command) string {
+	s, _ := cmd.Flags().GetString("subagents-source-dir")
+	return s
+}
+
+func getSubagentsTargets(cmd *cobra.Command) map[string]string {
+	targets := make(map[string]string)
+	for _, key := range subagentsTargetKeys() {
+		val, _ := cmd.Flags().GetString("subagents-" + key + "-dir")
 		if val != "" {
 			targets[key] = val
 		}

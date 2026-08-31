@@ -10,6 +10,7 @@ import (
 	"agentctl/internal/content"
 	"agentctl/internal/engine"
 	"agentctl/internal/skills"
+	"agentctl/internal/subagents"
 	"agentctl/internal/validate"
 
 	"github.com/spf13/cobra"
@@ -40,6 +41,7 @@ func NewRootCmd(version string) *cobra.Command {
 	root.AddCommand(newStagebCmd())
 	root.AddCommand(newMCPCmd())
 	root.AddCommand(newSkillsCmd())
+	root.AddCommand(newSubagentsCmd())
 	root.AddCommand(newAgentsCmd())
 	root.AddCommand(newContentCmd())
 
@@ -85,13 +87,14 @@ func newValidateCmd() *cobra.Command {
 func newApplyAllCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
-		Short: "Apply all: MCP + rules + hooks + commands + files + ignore + skills",
+		Short: "Apply all: MCP + rules + hooks + commands + files + ignore + skills + subagents",
 		RunE:  runApplyAll,
 	}
 	cmd.Flags().Bool("break-glass", false, "Emergency override")
 	cmd.Flags().String("reason", "", "Reason for break-glass")
 	cmd.Flags().Bool("best-effort", false, "Continue on failure")
 	addSkillsFlags(cmd)
+	addSubagentsFlags(cmd)
 	return cmd
 }
 
@@ -155,6 +158,24 @@ func runApplyAll(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("%s actions=%v\n", green("skills sync"), skillsData["actions"])
 
+	// 3.5. Subagents sync
+	subagentTargets := getSubagentsTargets(cmd)
+	subagentCfg := subagents.LoadSubagentsConfig(configDir)
+	subagentData := subagents.SubagentsSync(getSubagentsSource(cmd), subagentTargets, stateDir, false, subagentCfg)
+	if subagentErrors, ok := subagentData["errors"]; ok {
+		if errList, ok := subagentErrors.([]string); ok && len(errList) > 0 {
+			fmt.Println(red("subagents sync had errors") + ":")
+			for _, e := range errList {
+				fmt.Println("  - " + e)
+			}
+			if !bestEffort {
+				os.Exit(1)
+			}
+			errs = append(errs, "subagents: "+strings.Join(errList, "; "))
+		}
+	}
+	fmt.Printf("%s actions=%v\n", green("subagents sync"), subagentData["actions"])
+
 	// 4. MCP runtime health gate. This runs after every apply plane so a
 	// successfully distributed but non-starting MCP server cannot be reported
 	// as fully applied.
@@ -191,6 +212,7 @@ func newStatusAllCmd() *cobra.Command {
 	}
 	cmd.Flags().String("output", "text", "Output format: text|json")
 	addSkillsFlags(cmd)
+	addSubagentsFlags(cmd)
 	return cmd
 }
 
@@ -243,6 +265,18 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// 4. Subagents
+	subagentTargets := getSubagentsTargets(cmd)
+	subagentCfg := subagents.LoadSubagentsConfig(configDir)
+	subagentData := subagents.SubagentsStatus(getSubagentsSource(cmd), subagentTargets, subagentCfg)
+	subagentDrift := 0
+	if total, ok := subagentData["unsynced_total"].(int); ok {
+		subagentDrift = total
+		if total > 0 {
+			hasDrift = true
+		}
+	}
+
 	if output == "json" {
 		result := map[string]any{
 			"mcp": map[string]any{
@@ -250,9 +284,10 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 				"error":  errStr(mcpErr),
 				"health": runtimeHealth.toMap(),
 			},
-			"content": map[string]any{"drift": contentDrift, "error": errStr(contentErr)},
-			"skills":  map[string]any{"drift": skillsDrift},
-			"healthy": !hasDrift && !runtimeUnhealthy,
+			"content":   map[string]any{"drift": contentDrift, "error": errStr(contentErr)},
+			"skills":    map[string]any{"drift": skillsDrift},
+			"subagents": map[string]any{"drift": subagentDrift},
+			"healthy":   !hasDrift && !runtimeUnhealthy,
 		}
 		PrintJSON(result)
 		if hasDrift || runtimeUnhealthy {
@@ -288,6 +323,13 @@ func runStatusAll(cmd *cobra.Command, args []string) error {
 		fmt.Printf("%s: %d unsynced\n", yellow("Skills drift"), skillsDrift)
 	} else {
 		fmt.Println(green("Skills: in sync"))
+	}
+
+	fmt.Println(bold("\n── Subagents ──"))
+	if subagentDrift > 0 {
+		fmt.Printf("%s: %d unsynced\n", yellow("Subagents drift"), subagentDrift)
+	} else {
+		fmt.Println(green("Subagents: in sync"))
 	}
 
 	if hasDrift {

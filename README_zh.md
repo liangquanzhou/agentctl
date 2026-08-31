@@ -47,6 +47,7 @@ agentctl status
 | `rollback` | 回滚上次 apply |
 | `mcp list\|add\|rm\|plan\|apply\|status\|check` | MCP Server 管理与运行时握手检查 |
 | `skills add\|search\|remove\|sync\|list\|status\|pull` | Skills 管理（GitHub 下载 + 分发） |
+| `subagents list\|status\|sync\|apply` | Subagents 子代理管理（定义解析 + 跨 Agent 格式转译与分发） |
 | `rules\|hooks\|commands\|files\|ignore` | 按类型管理内容 |
 | `drift` | 检测 MCP 配置漂移 |
 | `reconcile` | 修复 MCP 漂移 |
@@ -69,16 +70,16 @@ agentctl status
 
 ## 能力矩阵
 
-| Agent | MCP | Rules | Hooks | Commands | Ignore | Skills |
-|-------|:---:|:-----:|:-----:|:--------:|:------:|:------:|
-| **Claude Code** | ✅ | ✅ | ✅ events | ✅ | ✅ | ✅ |
-| **Claude Desktop** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ |
-| **Claude Cowork 3P** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ |
-| **Codex** | ✅ | ✅ | ✅ notify | ❌ ² | ❌ ³ | ✅ |
-| **Gemini CLI** | ✅ | ✅ | ✅ events | ✅ .toml | ❌ ⁴ | ✅ |
-| **Antigravity** | ✅ | ✅ 共享 | ✅ 共享 | ❌ ² | ❌ ⁴ | ✅ |
-| **OpenCode** | ✅ | ✅ | ❌ ¹ | ✅ | ❌ ⁵ | ✅ |
-| **OpenClaw** | ✅ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ✅ |
+| Agent | MCP | Rules | Hooks | Commands | Ignore | Skills | Subagents |
+|-------|:---:|:-----:|:-----:|:--------:|:------:|:------:|:---------:|
+| **Claude Code** | ✅ | ✅ | ✅ events | ✅ | ✅ | ✅ | ✅ .md |
+| **Claude Desktop** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ | ❌ |
+| **Claude Cowork 3P** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ | ❌ |
+| **Codex** | ✅ | ✅ | ✅ notify | ❌ ² | ❌ ³ | ✅ | ✅ .toml |
+| **Gemini CLI** | ✅ | ✅ | ✅ events | ✅ .toml | ❌ ⁴ | ✅ | ❌ |
+| **Antigravity** | ✅ | ✅ 共享 | ✅ 共享 | ❌ ² | ❌ ⁴ | ✅ | ✅ .md |
+| **OpenCode** | ✅ | ✅ | ❌ ¹ | ✅ | ❌ ⁵ | ✅ | ❌ |
+| **OpenClaw** | ✅ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ✅ | ❌ |
 
 > **注释：**
 > 1. OpenCode 通过 JS/TS plugin 系统实现 hooks，非声明式 JSON，agentctl 暂不适配
@@ -105,6 +106,7 @@ agentctl status
 ├── files/            # 显式 source→target 文件映射
 ├── ignore/           # Ignore 规则
 ├── skills/           # Skill 源文件 + sources.json（私有源注册）
+├── subagents/        # Subagent 子代理定义（.md 源文件 + config.json 模型映射）
 └── secrets/          # 加密密钥（age）
 ```
 

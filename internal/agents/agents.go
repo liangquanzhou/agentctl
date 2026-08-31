@@ -23,6 +23,7 @@ type AgentDefinition struct {
 	MCPPreserve    []string
 	HooksFormat    string   // claude_hooks | codex_hooks | gemini_hooks | codex_notify | "" (none)
 	SkillsTarget   string   // empty string means no skills
+	SubagentsTarget string  // target directory for subagent definitions
 	BinaryNames    []string // executable names for which-style detection
 	Disabled       bool     // [agent] enabled = false in override TOML; execution-plane helpers skip it
 
@@ -95,6 +96,7 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPManagedKeys:    []string{"mcpServers", "projects.*.mcpServers"},
 			HooksFormat:       "claude_hooks",
 			SkillsTarget:      filepath.Join(h, ".claude", "skills"),
+			SubagentsTarget:   filepath.Join(h, ".claude", "agents"),
 			BinaryNames:       []string{"claude"},
 			RulesTarget:       filepath.Join(h, ".claude", "CLAUDE.md"),
 			RulesExtraCompose: []string{"memory-claude.md", "claude-code.md"},
@@ -136,6 +138,7 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPPreserve:       []string{"browser_bridge"},
 			HooksFormat:       "codex_hooks",
 			SkillsTarget:      filepath.Join(h, ".codex", "skills"),
+			SubagentsTarget:   filepath.Join(h, ".codex", "agents"),
 			BinaryNames:       []string{"codex"},
 			RulesTarget:       filepath.Join(h, ".codex", "AGENTS.md"),
 			RulesExtraCompose: []string{"codex.md"},
@@ -167,6 +170,7 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPManagedKeys:    []string{"mcpServers"},
 			HooksFormat:       "codex_hooks",
 			SkillsTarget:      filepath.Join(h, ".gemini", "antigravity", "skills"),
+			SubagentsTarget:   filepath.Join(h, ".gemini", "agents"),
 			BinaryNames:       []string{"antigravity"},
 			RulesTarget:       filepath.Join(h, ".gemini", "GEMINI.md"),
 			RulesExtraCompose: []string{"antigravity.md"},
@@ -267,6 +271,7 @@ func parseTOML(path string) (AgentDefinition, error) {
 	mcp := tx.GetMap(data, "mcp")
 	hooks := tx.GetMap(data, "hooks")
 	skills := tx.GetMap(data, "skills")
+	subagents := tx.GetMap(data, "subagents")
 	capability := tx.GetMap(data, "capability")
 	rules := tx.GetMap(data, "rules")
 
@@ -309,6 +314,7 @@ func parseTOML(path string) (AgentDefinition, error) {
 	}
 
 	skillsDir := tx.GetString(skills, "target_dir", "")
+	subagentsDir := tx.GetString(subagents, "target_dir", "")
 
 	expandedMCPPath := tx.ExpandUser(mcpPath)
 	if err := tx.IsUnderHome(expandedMCPPath); err != nil {
@@ -320,6 +326,14 @@ func parseTOML(path string) (AgentDefinition, error) {
 		expandedSkillsTarget = tx.ExpandUser(skillsDir)
 		if err := tx.IsUnderHome(expandedSkillsTarget); err != nil && !isClaudeOrgPluginPath(expandedSkillsTarget) {
 			return AgentDefinition{}, fmt.Errorf("agent %q: skills.target_dir %w", name, err)
+		}
+	}
+	
+	var expandedSubagentsTarget string
+	if subagentsDir != "" {
+		expandedSubagentsTarget = tx.ExpandUser(subagentsDir)
+		if err := tx.IsUnderHome(expandedSubagentsTarget); err != nil {
+			return AgentDefinition{}, fmt.Errorf("agent %q: subagents.target_dir %w", name, err)
 		}
 	}
 
@@ -347,6 +361,7 @@ func parseTOML(path string) (AgentDefinition, error) {
 		MCPPreserve:    tx.GetStringSlice(mcp, "preserve_servers"),
 		HooksFormat:    tx.GetString(hooks, "format", ""),
 		SkillsTarget:   expandedSkillsTarget,
+		SubagentsTarget: expandedSubagentsTarget,
 		Disabled:       !enabled,
 
 		// An absent tier stays empty on purpose — validation reports it.
@@ -526,6 +541,27 @@ func BuildSkillsTargets(registry map[string]AgentDefinition) map[string]string {
 		// Also register canonical name
 		if defn.Name != key {
 			targets[defn.Name] = defn.SkillsTarget
+		}
+	}
+	return targets
+}
+
+// BuildSubagentsTargets builds subagents-compatible targets map (enabled agents only).
+func BuildSubagentsTargets(registry map[string]AgentDefinition) map[string]string {
+	targets := make(map[string]string)
+	for _, defn := range registry {
+		if defn.Disabled || defn.SubagentsTarget == "" {
+			continue
+		}
+		// Primary key: first alias (backward compat) or agent name
+		key := defn.Name
+		if len(defn.Aliases) > 0 {
+			key = defn.Aliases[0]
+		}
+		targets[key] = defn.SubagentsTarget
+		// Also register canonical name
+		if defn.Name != key {
+			targets[defn.Name] = defn.SubagentsTarget
 		}
 	}
 	return targets

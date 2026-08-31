@@ -47,6 +47,7 @@ agentctl status
 | `rollback` | Rollback last apply |
 | `mcp list\|add\|rm\|plan\|apply\|status\|check` | MCP server management and runtime handshake checks |
 | `skills add\|search\|remove\|sync\|list\|status\|pull` | Skills management (download from any git host + sync) |
+| `subagents list\|status\|sync\|apply` | Subagent role management (parsing + cross-agent format conversion & sync) |
 | `rules\|hooks\|commands\|files\|ignore` | Content management per type |
 | `drift` | Check MCP configuration drift |
 | `reconcile` | Fix MCP drift |
@@ -70,17 +71,17 @@ Custom agents can be added via TOML overrides in `~/.config/agentctl/agents/`.
 
 ## Capability Matrix
 
-| Agent | MCP | Rules | Hooks | Commands | Ignore | Skills |
-|-------|:---:|:-----:|:-----:|:--------:|:------:|:------:|
-| **Claude Code** | ✅ | ✅ | ✅ events | ✅ | ✅ | ✅ |
-| **Claude Desktop** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ |
-| **Claude Cowork 3P** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ |
-| **Codex** | ✅ | ✅ | ✅ notify | ❌ ² | ❌ ³ | ✅ |
-| **Gemini CLI** | ✅ | ✅ | ✅ events | ✅ .toml | ❌ ⁴ | ✅ |
-| **Antigravity** | ✅ | ✅ shared | ✅ shared | ❌ ² | ❌ ⁴ | ✅ |
-| **OpenCode** | ✅ | ✅ | ❌ ¹ | ✅ | ❌ ⁵ | ✅ |
-| **OpenClaw** | ✅ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ✅ |
-| **SmartWork** | ✅ | ✅ | ✅ | ❌ ¹⁰ | ❌ ¹⁰ | ✅ |
+| Agent | MCP | Rules | Hooks | Commands | Ignore | Skills | Subagents |
+|-------|:---:|:-----:|:-----:|:--------:|:------:|:------:|:---------:|
+| **Claude Code** | ✅ | ✅ | ✅ events | ✅ | ✅ | ✅ | ✅ .md |
+| **Claude Desktop** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ | ❌ |
+| **Claude Cowork 3P** | ✅ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ❌ ⁸ | ✅ ⁹ | ❌ |
+| **Codex** | ✅ | ✅ | ✅ notify | ❌ ² | ❌ ³ | ✅ | ✅ .toml |
+| **Gemini CLI** | ✅ | ✅ | ✅ events | ✅ .toml | ❌ ⁴ | ✅ | ❌ |
+| **Antigravity** | ✅ | ✅ shared | ✅ shared | ❌ ² | ❌ ⁴ | ✅ | ✅ .md |
+| **OpenCode** | ✅ | ✅ | ❌ ¹ | ✅ | ❌ ⁵ | ✅ | ❌ |
+| **OpenClaw** | ✅ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ❌ ⁶ | ✅ | ❌ |
+| **SmartWork** | ✅ | ✅ | ✅ | ❌ ¹⁰ | ❌ ¹⁰ | ✅ | ❌ |
 
 > **Notes:**
 > 1. OpenCode uses a JS/TS plugin system for hooks, not declarative JSON — not yet supported by agentctl
@@ -108,6 +109,7 @@ Default config directory: `~/.config/agentctl/`
 ├── files/            # Explicit source-to-target file mappings
 ├── ignore/           # Ignore patterns
 ├── skills/           # Skill source files + sources.json (private registries)
+├── subagents/        # Subagent definitions (.md sources + config.json model mapping)
 └── secrets/          # Encrypted secrets (age)
 ```
 
