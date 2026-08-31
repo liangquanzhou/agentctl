@@ -73,7 +73,7 @@ func ConvertForAgent(sourceContent []byte, agentName string, cfg *SubagentsConfi
 	canonical := canonicalAgentName(agentName)
 
 	switch canonical {
-	case "codex":
+	case "codex", "smartwork":
 		var buf bytes.Buffer
 		buf.WriteString(fmt.Sprintf("name = \"%s\"\n", escapeTOMLString(name)))
 		buf.WriteString(fmt.Sprintf("description = \"%s\"\n", escapeTOMLString(desc)))
@@ -98,6 +98,9 @@ func ConvertForAgent(sourceContent []byte, agentName string, cfg *SubagentsConfi
 		buf.WriteString(fmt.Sprintf("name: %s\n", name))
 		buf.WriteString(fmt.Sprintf("description: %s\n", desc))
 		buf.WriteString(fmt.Sprintf("model: %s\n", resolvedModel))
+		if reasoning != "" {
+			buf.WriteString(fmt.Sprintf("effort: %s\n", reasoning))
+		}
 		if toolsList, ok := toolsRaw.([]string); ok && len(toolsList) > 0 {
 			buf.WriteString("tools:\n")
 			for _, t := range toolsList {
@@ -117,6 +120,9 @@ func ConvertForAgent(sourceContent []byte, agentName string, cfg *SubagentsConfi
 		buf.WriteString(fmt.Sprintf("name: %s\n", name))
 		buf.WriteString(fmt.Sprintf("description: %s\n", desc))
 		buf.WriteString(fmt.Sprintf("model: %s\n", resolvedModel))
+		if reasoning != "" {
+			buf.WriteString(fmt.Sprintf("effort: %s\n", reasoning))
+		}
 		buf.WriteString("subagent: true\n")
 		buf.WriteString("---\n")
 		buf.WriteString(body)
@@ -131,6 +137,9 @@ func ConvertForAgent(sourceContent []byte, agentName string, cfg *SubagentsConfi
 		buf.WriteString(fmt.Sprintf("name: %s\n", name))
 		buf.WriteString(fmt.Sprintf("description: %s\n", desc))
 		buf.WriteString(fmt.Sprintf("model: %s\n", resolvedModel))
+		if reasoning != "" {
+			buf.WriteString(fmt.Sprintf("effort: %s\n", reasoning))
+		}
 		buf.WriteString("---\n")
 		buf.WriteString(body)
 		if !strings.HasSuffix(body, "\n") {

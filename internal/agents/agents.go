@@ -215,6 +215,7 @@ func builtinAgents() map[string]AgentDefinition {
 			MCPManagedKeys:    []string{"mcp_servers"},
 			HooksFormat:       "codex_hooks",
 			SkillsTarget:      filepath.Join(h, ".SmartWork", "skills"),
+			SubagentsTarget:   filepath.Join(h, ".SmartWork", "agents"),
 			BinaryNames:       []string{"smartwork"},
 			RulesTarget:       filepath.Join(h, ".SmartWork", "AGENTS.md"),
 			RulesExtraCompose: []string{"smartwork.md"},

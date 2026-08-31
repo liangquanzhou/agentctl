@@ -65,7 +65,8 @@ You are a test agent.`)
 			"balanced": {
 				"claude-code": "sonnet",
 				"codex":       "gpt-5.6-terra",
-				"antigravity": "gemini-3-flash",
+				"antigravity": "gemini-3.7-flash",
+				"smartwork":   "deepseek-v4-pro",
 			},
 		},
 	}
@@ -76,7 +77,7 @@ You are a test agent.`)
 		t.Fatalf("claude-code convert failed: %v, ext=%s", err, ext)
 	}
 	claudeStr := string(claudeOut)
-	if !contains(claudeStr, "model: sonnet") || !contains(claudeStr, "name: test-agent") {
+	if !contains(claudeStr, "model: sonnet") || !contains(claudeStr, "name: test-agent") || !contains(claudeStr, "effort: xhigh") {
 		t.Errorf("unexpected claude output: %s", claudeStr)
 	}
 
@@ -86,7 +87,7 @@ You are a test agent.`)
 		t.Fatalf("codex convert failed: %v, ext=%s", err, ext)
 	}
 	codexStr := string(codexOut)
-	if !contains(codexStr, `name = "test-agent"`) || !contains(codexStr, `model = "gpt-5.6-terra"`) || !contains(codexStr, `developer_instructions = """`) {
+	if !contains(codexStr, `name = "test-agent"`) || !contains(codexStr, `model = "gpt-5.6-terra"`) || !contains(codexStr, `model_reasoning_effort = "xhigh"`) || !contains(codexStr, `developer_instructions = """`) {
 		t.Errorf("unexpected codex output: %s", codexStr)
 	}
 
@@ -96,8 +97,18 @@ You are a test agent.`)
 		t.Fatalf("antigravity convert failed: %v, ext=%s", err, ext)
 	}
 	agyStr := string(agyOut)
-	if !contains(agyStr, "model: gemini-3-flash") || !contains(agyStr, "subagent: true") {
+	if !contains(agyStr, "model: gemini-3.7-flash") || !contains(agyStr, "effort: xhigh") || !contains(agyStr, "subagent: true") {
 		t.Errorf("unexpected antigravity output: %s", agyStr)
+	}
+
+	// 4. SmartWork
+	swOut, ext, err := ConvertForAgent(raw, "smartwork", cfg)
+	if err != nil || ext != ".toml" {
+		t.Fatalf("smartwork convert failed: %v, ext=%s", err, ext)
+	}
+	swStr := string(swOut)
+	if !contains(swStr, `name = "test-agent"`) || !contains(swStr, `model = "deepseek-v4-pro"`) || !contains(swStr, `model_reasoning_effort = "xhigh"`) {
+		t.Errorf("unexpected smartwork output: %s", swStr)
 	}
 }
 
@@ -118,6 +129,7 @@ name: researcher
 description: Research codebase
 model_tier: economical
 tools: [Read, Grep]
+reasoning_effort: medium
 ---
 Find facts.`
 	os.WriteFile(filepath.Join(sourceDir, "researcher.md"), []byte(agentContent), 0644)
