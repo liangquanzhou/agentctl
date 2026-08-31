@@ -22,6 +22,14 @@ func fileHash(path string) (string, error) {
 	return fmt.Sprintf("sha256:%x", hash), nil
 }
 
+func getTargetExt(agentName string) string {
+	canonical := canonicalAgentName(agentName)
+	if canonical == "codex" || canonical == "smartwork" {
+		return ".toml"
+	}
+	return ".md"
+}
+
 func SubagentsList(sourceDir string) map[string]any {
 	res := map[string]any{
 		"subagents": []string{},
@@ -79,11 +87,8 @@ func SubagentsStatus(sourceDir string, targets map[string]string, cfg ...*Subage
 		}
 
 		var unsynced []string
+		ext := getTargetExt(agentName)
 		for _, sa := range agentSubagents {
-			ext := ".md"
-			if agentName == "codex" {
-				ext = ".toml"
-			}
 			targetPath := filepath.Join(targetDir, sa+ext)
 			if _, err := os.Stat(targetPath); os.IsNotExist(err) {
 				unsynced = append(unsynced, sa+" (missing)")
@@ -154,6 +159,7 @@ func SubagentsSync(sourceDir string, targets map[string]string, stateDir string,
 		}
 
 		active := make(map[string]bool)
+		ext := getTargetExt(agentName)
 
 		for _, sa := range agentSubagents {
 			active[sa] = true
@@ -165,10 +171,6 @@ func SubagentsSync(sourceDir string, targets map[string]string, stateDir string,
 			}
 
 			lastState, ok := state[agentName][sa]
-			ext := ".md"
-			if agentName == "codex" {
-				ext = ".toml"
-			}
 			targetPath := filepath.Join(targetDir, sa+ext)
 			targetMissing := false
 			if _, err := os.Stat(targetPath); os.IsNotExist(err) {
@@ -207,10 +209,6 @@ func SubagentsSync(sourceDir string, targets map[string]string, stateDir string,
 
 		for sa := range state[agentName] {
 			if !active[sa] {
-				ext := ".md"
-				if agentName == "codex" {
-					ext = ".toml"
-				}
 				targetPath := filepath.Join(targetDir, sa+ext)
 				if dryRun {
 					actions = append(actions, fmt.Sprintf("would remove %s from %s", sa, agentName))
