@@ -76,6 +76,18 @@ func SkillsList(sourceDir string) map[string]any {
 //	  "targets":       []map[string]any,
 //	  "unsynced_total": int,
 //	}
+func isSkillPreserved(skillName string, preserveList []string) bool {
+	for _, pattern := range preserveList {
+		if pattern == skillName {
+			return true
+		}
+		if matched, err := filepath.Match(pattern, skillName); err == nil && matched {
+			return true
+		}
+	}
+	return false
+}
+
 func SkillsStatus(sourceDir string, targets map[string]string, cfg ...*SkillsConfig) map[string]any {
 	allSrcSkills := discoverSkills(sourceDir)
 	allSrcHashes := make(map[string]string, len(allSrcSkills))
@@ -88,12 +100,22 @@ func SkillsStatus(sourceDir string, targets map[string]string, cfg ...*SkillsCon
 		skillsCfg = cfg[0]
 	}
 
+	registry := agents.LoadAgentRegistry("")
+	preserveMap := agents.BuildSkillsPreserve(registry)
+	aliasMap := agents.BuildAliasMap(registry)
+
 	unsyncedTotal := 0
 	var targetResults []map[string]any
 
 	sortedTargets := sortedKeys(targets)
 	for _, tgtName := range sortedTargets {
 		tgtDir := targets[tgtName]
+		preserveList := preserveMap[tgtName]
+		if len(preserveList) == 0 {
+			if canonical, ok := aliasMap[strings.ToLower(tgtName)]; ok {
+				preserveList = preserveMap[canonical]
+			}
+		}
 
 		// Per-agent filtering
 		srcSkills := skillsCfg.FilteredSkills(tgtName, allSrcSkills)
@@ -113,10 +135,10 @@ func SkillsStatus(sourceDir string, targets map[string]string, cfg ...*SkillsCon
 		for name, srcHash := range srcHashes {
 			if tgtHash, ok := tgtHashes[name]; ok {
 				shared = append(shared, name)
-				if srcHash != tgtHash {
+				if srcHash != tgtHash && !isSkillPreserved(name, preserveList) {
 					drift = append(drift, name)
 				}
-			} else {
+			} else if !isSkillPreserved(name, preserveList) {
 				missing = append(missing, name)
 			}
 		}
@@ -208,12 +230,22 @@ func SkillsSync(sourceDir string, targets map[string]string, stateDir string, dr
 	managed := loadManagedState(stateDir)
 	totalActions := 0
 
+	registry := agents.LoadAgentRegistry("")
+	preserveMap := agents.BuildSkillsPreserve(registry)
+	aliasMap := agents.BuildAliasMap(registry)
+
 	var targetResults []map[string]any
 	var syncErrors []string
 
 	sortedTargets := sortedKeys(targets)
 	for _, tgtName := range sortedTargets {
 		tgtDir := targets[tgtName]
+		preserveList := preserveMap[tgtName]
+		if len(preserveList) == 0 {
+			if canonical, ok := aliasMap[strings.ToLower(tgtName)]; ok {
+				preserveList = preserveMap[canonical]
+			}
+		}
 		pluginPrepared := false
 		if isClaudeOrgPluginSkillsDir(tgtDir) {
 			prepared, err := prepareClaudeOrgPlugin(tgtDir, dryRun)
@@ -246,6 +278,9 @@ func SkillsSync(sourceDir string, targets map[string]string, stateDir string, dr
 
 		// Copy or update source skills into target.
 		for _, name := range srcNames {
+			if isSkillPreserved(name, preserveList) {
+				continue
+			}
 			srcDir := srcSkills[name]
 			dstDir := filepath.Join(tgtDir, name)
 
@@ -273,6 +308,9 @@ func SkillsSync(sourceDir string, targets map[string]string, stateDir string, dr
 		// Remove stale managed skills (previously synced but no longer in source).
 		var stillManaged []string
 		for _, name := range prevManaged {
+			if isSkillPreserved(name, preserveList) {
+				continue
+			}
 			if _, inSource := srcSkills[name]; inSource {
 				stillManaged = append(stillManaged, name)
 				continue
@@ -295,10 +333,14 @@ func SkillsSync(sourceDir string, targets map[string]string, stateDir string, dr
 		// Update managed state: all source skills + any that survived.
 		newManaged := make(map[string]bool)
 		for _, name := range srcNames {
-			newManaged[name] = true
+			if !isSkillPreserved(name, preserveList) {
+				newManaged[name] = true
+			}
 		}
 		for _, name := range stillManaged {
-			newManaged[name] = true
+			if !isSkillPreserved(name, preserveList) {
+				newManaged[name] = true
+			}
 		}
 		managedList := sortedBoolKeys(newManaged)
 		managed[tgtName] = managedList

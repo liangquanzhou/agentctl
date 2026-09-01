@@ -1041,3 +1041,26 @@ func TestSkillsList(t *testing.T) {
 		t.Errorf("skills = %v, want [alpha beta]", names)
 	}
 }
+
+func TestIsSkillPreserved(t *testing.T) {
+	preserve := []string{"smartwork-cli", "ddp", "gws-*"}
+
+	tests := []struct {
+		skill string
+		want  bool
+	}{
+		{"smartwork-cli", true},
+		{"ddp", true},
+		{"gws-docs", true},
+		{"gws-sheets", true},
+		{"random-skill", false},
+		{"ddp-other", false},
+	}
+
+	for _, tt := range tests {
+		got := isSkillPreserved(tt.skill, preserve)
+		if got != tt.want {
+			t.Errorf("isSkillPreserved(%q) = %v, want %v", tt.skill, got, tt.want)
+		}
+	}
+}

@@ -1398,3 +1398,42 @@ func TestValidateConfig_StaleRulesTarget(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateMCPSchema_EnabledAndCwd(t *testing.T) {
+	base := func(spec map[string]any) map[string]any {
+		return map[string]any{
+			"schema_version": "1.0.0",
+			"generated_at":   "2026-09-01T00:00:00Z",
+			"managed_by":     "agentctl",
+			"servers": map[string]any{
+				"test-server": spec,
+			},
+		}
+	}
+
+	validStdio := map[string]any{
+		"command": "node",
+		"args":    []any{"server.js"},
+		"enabled": false,
+		"cwd":     "/path/to/dir",
+	}
+	if got := validateMCPSchema("servers.json", base(validStdio)); got != "" {
+		t.Fatalf("valid stdio server with enabled and cwd rejected: %s", got)
+	}
+
+	invalidEnabled := map[string]any{
+		"command": "node",
+		"enabled": "not-a-bool",
+	}
+	if got := validateMCPSchema("servers.json", base(invalidEnabled)); !strings.Contains(got, "enabled must be a boolean") {
+		t.Fatalf("expected enabled boolean error, got: %s", got)
+	}
+
+	invalidCwd := map[string]any{
+		"command": "node",
+		"cwd":     123,
+	}
+	if got := validateMCPSchema("servers.json", base(invalidCwd)); !strings.Contains(got, "cwd must be a string") {
+		t.Fatalf("expected cwd string error, got: %s", got)
+	}
+}

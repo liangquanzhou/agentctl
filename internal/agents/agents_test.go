@@ -415,3 +415,34 @@ func TestProbeAll_ReportsEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSkillsPreserve(t *testing.T) {
+	registry := map[string]AgentDefinition{
+		"smartwork": {
+			Name:           "smartwork",
+			Aliases:        []string{"sw"},
+			SkillsPreserve: []string{"smartwork-cli", "ddp", "gws-*"},
+		},
+		"codex": {
+			Name: "codex",
+		},
+		"disabled-agent": {
+			Name:           "disabled-agent",
+			Disabled:       true,
+			SkillsPreserve: []string{"foo"},
+		},
+	}
+	preserve := BuildSkillsPreserve(registry)
+	if len(preserve["smartwork"]) != 3 {
+		t.Errorf("expected 3 preserve skills for smartwork, got %v", preserve["smartwork"])
+	}
+	if len(preserve["sw"]) != 3 {
+		t.Errorf("expected 3 preserve skills for alias sw, got %v", preserve["sw"])
+	}
+	if _, ok := preserve["codex"]; ok {
+		t.Errorf("expected no preserve skills for codex, got %v", preserve["codex"])
+	}
+	if _, ok := preserve["disabled-agent"]; ok {
+		t.Errorf("expected disabled agent to be excluded from preserve, got %v", preserve["disabled-agent"])
+	}
+}

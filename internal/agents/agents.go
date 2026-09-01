@@ -23,6 +23,7 @@ type AgentDefinition struct {
 	MCPPreserve    []string
 	HooksFormat    string   // claude_hooks | codex_hooks | gemini_hooks | codex_notify | "" (none)
 	SkillsTarget   string   // empty string means no skills
+	SkillsPreserve []string // preserve_skills in [skills] block of override TOML
 	SubagentsTarget string  // target directory for subagent definitions
 	BinaryNames    []string // executable names for which-style detection
 	Disabled       bool     // [agent] enabled = false in override TOML; execution-plane helpers skip it
@@ -362,6 +363,7 @@ func parseTOML(path string) (AgentDefinition, error) {
 		MCPPreserve:    tx.GetStringSlice(mcp, "preserve_servers"),
 		HooksFormat:    tx.GetString(hooks, "format", ""),
 		SkillsTarget:   expandedSkillsTarget,
+		SkillsPreserve: tx.GetStringSlice(skills, "preserve_skills"),
 		SubagentsTarget: expandedSubagentsTarget,
 		Disabled:       !enabled,
 
@@ -545,6 +547,21 @@ func BuildSkillsTargets(registry map[string]AgentDefinition) map[string]string {
 		}
 	}
 	return targets
+}
+
+// BuildSkillsPreserve builds agent -> preserve_skills mapping (enabled agents only).
+func BuildSkillsPreserve(registry map[string]AgentDefinition) map[string][]string {
+	preserve := make(map[string][]string)
+	for _, defn := range registry {
+		if defn.Disabled || len(defn.SkillsPreserve) == 0 {
+			continue
+		}
+		preserve[defn.Name] = append([]string{}, defn.SkillsPreserve...)
+		for _, alias := range defn.Aliases {
+			preserve[alias] = append([]string{}, defn.SkillsPreserve...)
+		}
+	}
+	return preserve
 }
 
 // BuildSubagentsTargets builds subagents-compatible targets map (enabled agents only).

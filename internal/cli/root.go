@@ -111,6 +111,20 @@ func runApplyAll(cmd *cobra.Command, args []string) error {
 		os.Exit(1)
 	}
 
+	// 0. Pre-flight validation gate
+	if !breakGlass {
+		ok, valErrs := validate.ValidateConfig(configDir)
+		if !ok || len(valErrs) > 0 {
+			fmt.Println(red("Pre-flight validation failed before apply") + ":")
+			for _, e := range valErrs {
+				fmt.Println("  - " + e)
+			}
+			fmt.Println("\nAborting apply to prevent corrupting configuration.")
+			fmt.Println("Fix the above errors or run with `agentctl apply --break-glass --reason \"...\"` to override.")
+			os.Exit(1)
+		}
+	}
+
 	var errs []string
 
 	// 1. MCP apply

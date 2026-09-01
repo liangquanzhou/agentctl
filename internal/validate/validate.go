@@ -633,6 +633,17 @@ func validateMCPServerSpec(context string, spec map[string]any) string {
 		transport = value
 	}
 
+	if rawEnabled, exists := spec["enabled"]; exists {
+		if _, ok := rawEnabled.(bool); !ok {
+			return context + ": enabled must be a boolean"
+		}
+	}
+	if rawCwd, exists := spec["cwd"]; exists {
+		if _, ok := rawCwd.(string); !ok {
+			return context + ": cwd must be a string"
+		}
+	}
+
 	if transport == "stdio" {
 		for _, field := range []string{"url", "headers", "bearerTokenEnvRef"} {
 			if _, exists := spec[field]; exists {

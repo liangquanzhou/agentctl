@@ -366,7 +366,13 @@ func buildDesiredMCPServers(agent string, registry map[string]map[string]any, en
 			"args":    expandArgsEnv(getArgsSlice(spec), env),
 			"env":     env,
 		}
-		if agent == "codex" {
+		if enabled, ok := spec["enabled"].(bool); ok {
+			entry["enabled"] = enabled
+		}
+		if cwd := tx.GetString(spec, "cwd", ""); cwd != "" {
+			entry["cwd"] = cwd
+		}
+		if agent == "codex" || agent == "smartwork" {
 			addStartupTimeout(entry, spec)
 		}
 		desired[serverName] = entry
@@ -388,6 +394,9 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 			remote := buildDesiredStreamableHTTP(agent, spec, envValues)
 			remote["type"] = "remote"
 			remote["enabled"] = true
+			if enabled, ok := spec["enabled"].(bool); ok {
+				remote["enabled"] = enabled
+			}
 			if bearerEnvRef := tx.GetString(spec, "bearerTokenEnvRef", ""); bearerEnvRef != "" {
 				headers := streamableHTTPHeaders(spec)
 				addBearerPlaceholder(headers, bearerEnvRef, "Bearer {env:%s}")
@@ -410,6 +419,12 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 			"type":    "local",
 			"command": command,
 			"enabled": true,
+		}
+		if enabled, ok := spec["enabled"].(bool); ok {
+			item["enabled"] = enabled
+		}
+		if cwd := tx.GetString(spec, "cwd", ""); cwd != "" {
+			item["cwd"] = cwd
 		}
 		if len(env) > 0 {
 			item["environment"] = env

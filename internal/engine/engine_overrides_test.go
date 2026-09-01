@@ -703,3 +703,42 @@ func TestBuildDesiredOpencode_StreamableHTTP(t *testing.T) {
 		t.Fatalf("opencode config materialized bearer token: %s", encoded)
 	}
 }
+
+func TestBuildDesiredMCPServers_PreservesEnabledAndCwd(t *testing.T) {
+	registry := map[string]map[string]any{
+		"servers.json": {
+			"servers": map[string]any{
+				"disabled-server": map[string]any{
+					"command": "node",
+					"args":    []any{"disabled.js"},
+					"enabled": false,
+					"cwd":     "/custom/path",
+				},
+			},
+		},
+		"profiles.json": {
+			"agents": map[string]any{
+				"codex": map[string]any{
+					"servers": []any{"disabled-server"},
+				},
+			},
+			"servers": map[string]any{},
+		},
+		"compat.json": {
+			"legacy_enabled": false,
+		},
+	}
+
+	desired := buildDesiredMCPServers("codex", registry, nil)
+	server, ok := desired["disabled-server"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected disabled-server entry, got %#v", desired["disabled-server"])
+	}
+
+	if enabled, ok := server["enabled"].(bool); !ok || enabled != false {
+		t.Errorf("expected enabled=false, got %v", server["enabled"])
+	}
+	if cwd, ok := server["cwd"].(string); !ok || cwd != "/custom/path" {
+		t.Errorf("expected cwd='/custom/path', got %v", server["cwd"])
+	}
+}
