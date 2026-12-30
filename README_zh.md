@@ -63,7 +63,7 @@ agentctl status
 | **Codex** | TOML | `~/.codex/config.toml` |
 | **Gemini CLI** | JSON | `~/.gemini/settings.json` |
 | **Antigravity** | JSON | `~/.gemini/antigravity/mcp_config.json` |
-| **OpenCode** | JSON | `~/.config/opencode/opencode.json` |
+| **OpenCode** | JSON (嵌套，v2 `mcp.servers`) | `~/.config/opencode/opencode.json` |
 | **OpenClaw** | JSON (嵌套) | `~/.openclaw/openclaw.json` |
 
 可通过 `~/.config/agentctl/agents/` 下的 TOML 文件添加自定义 Agent。

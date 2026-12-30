@@ -684,9 +684,10 @@ func TestBuildDesiredOpencode_StreamableHTTP(t *testing.T) {
 	})
 	got := desired["remote-mcp"].(map[string]any)
 	want := map[string]any{
-		"type":    "remote",
-		"url":     "http://127.0.0.1:28582/v1/example/example",
-		"enabled": true,
+		"type": "remote",
+		"url":  "http://127.0.0.1:28582/v1/example/example",
+		// OpenCode v2: no enabled field; enabled is the default. Only a
+		// disabled server emits {"disabled": true}.
 		"headers": map[string]string{
 			"project-code":  "example_project",
 			"Authorization": "Bearer {env:MCP_TOKEN}",

@@ -63,7 +63,7 @@ agentctl status
 | **Codex** | TOML | `~/.codex/config.toml` |
 | **Gemini CLI** | JSON | `~/.gemini/settings.json` |
 | **Antigravity** | JSON | `~/.gemini/antigravity/mcp_config.json` |
-| **OpenCode** | JSON | `~/.config/opencode/opencode.json` |
+| **OpenCode** | JSON (nested, v2 `mcp.servers`) | `~/.config/opencode/opencode.json` |
 | **OpenClaw** | JSON (nested) | `~/.openclaw/openclaw.json` |
 | **SmartWork** | TOML | `~/.SmartWork/config.toml` |
 

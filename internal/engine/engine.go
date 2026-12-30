@@ -393,9 +393,10 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 		if tx.GetString(spec, "transport", "stdio") == "streamable_http" {
 			remote := buildDesiredStreamableHTTP(agent, spec, envValues)
 			remote["type"] = "remote"
-			remote["enabled"] = true
-			if enabled, ok := spec["enabled"].(bool); ok {
-				remote["enabled"] = enabled
+			// OpenCode v2: enabled by default; only emit the disabled flag
+			// when the server is off (v1's enabled field is not in the schema).
+			if enabled, ok := spec["enabled"].(bool); ok && !enabled {
+				remote["disabled"] = true
 			}
 			if bearerEnvRef := tx.GetString(spec, "bearerTokenEnvRef", ""); bearerEnvRef != "" {
 				headers := streamableHTTPHeaders(spec)
@@ -418,10 +419,11 @@ func buildDesiredOpencode(agent string, registry map[string]map[string]any, envV
 		item := map[string]any{
 			"type":    "local",
 			"command": command,
-			"enabled": true,
 		}
-		if enabled, ok := spec["enabled"].(bool); ok {
-			item["enabled"] = enabled
+		// OpenCode v2: enabled by default; only emit the disabled flag when
+		// the server is off (v1's enabled field is not in the schema).
+		if enabled, ok := spec["enabled"].(bool); ok && !enabled {
+			item["disabled"] = true
 		}
 		if cwd := tx.GetString(spec, "cwd", ""); cwd != "" {
 			item["cwd"] = cwd
@@ -450,6 +452,24 @@ func getArgsSlice(spec map[string]any) []any {
 
 // ── Current state reading ───────────────────────────────────────────
 
+// getMapPath resolves a dot-separated key path (e.g. "mcp.servers"),
+// creating intermediate maps when create is true.
+func getMapPath(m map[string]any, path string, create bool) map[string]any {
+	cur := m
+	for _, part := range strings.Split(path, ".") {
+		next, ok := cur[part].(map[string]any)
+		if !ok {
+			if !create {
+				return nil
+			}
+			next = map[string]any{}
+			cur[part] = next
+		}
+		cur = next
+	}
+	return cur
+}
+
 // currentSubtree reads the current MCP config subtree from an agent's file.
 // Returns (subtree, fileExists, fullDocument, error).
 // When the file doesn't exist, returns empty maps with nil error.
@@ -467,11 +487,12 @@ func currentSubtree(agent string, spec agents.AgentSpec) (map[string]any, bool, 
 		}
 		var key string
 		if spec.FileType == "opencode_json" {
-			key = "mcp"
+			// OpenCode v2 nests servers under mcp.servers.
+			key = "mcp.servers"
 		} else {
 			key = "mcpServers"
 		}
-		subtree := tx.GetMap(full, key)
+		subtree := getMapPath(full, key, false)
 		if subtree == nil {
 			subtree = map[string]any{}
 		}
@@ -535,7 +556,9 @@ func renderUpdated(agent string, spec agents.AgentSpec, full map[string]any, des
 		return updated
 
 	case "opencode_json":
-		updated["mcp"] = desired
+		// OpenCode v2 nests servers under mcp.servers (v1 flat mcp.<name>
+		// is silently ignored by v2).
+		updated["mcp"] = map[string]any{"servers": desired}
 		return updated
 
 	case "openclaw_json":

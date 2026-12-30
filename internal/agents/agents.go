@@ -184,7 +184,9 @@ func builtinAgents() map[string]AgentDefinition {
 			DisplayOrder:   7,
 			MCPFileType:    "opencode_json",
 			MCPPath:        filepath.Join(h, ".config", "opencode", "opencode.json"),
-			MCPInjectKey:   "mcp",
+			// OpenCode v2 schema: server names live under mcp.servers; the v1
+			// flat mcp.<name> shape is silently ignored by v2.
+			MCPInjectKey:   "mcp.servers",
 			MCPManagedKeys: []string{"mcp"},
 			HooksFormat:    "",
 			SkillsTarget:   filepath.Join(h, ".config", "opencode", "skills"),
